@@ -1,0 +1,262 @@
+# eBPF Shields (`shield`), Workloads (`sandbox`), and Watches (`watch`)
+
+## Contents
+- `shield` policies (HTTP API, Sysctl, BPF-LSM, Custom `.bpf.c`)
+- `sandbox` policies (per-service & per-pod confinement)
+- `watch` policies (kernel file-open & IP observation)
+- Kernel version & capability matrix (and exact fallbacks)
+- Copy-pasteable recipes
+
+---
+
+## `shield` policies (HTTP API, Sysctl, BPF-LSM, Custom `.bpf.c`)
+
+`kind: "shield"` (compiled wire kind `shirudo.shield`) configures typed kernel eBPF enforcement
+modules on `cyberd` (`partial_ebpf`) and Full Shirudo nodes.
+
+### Exact JSON schema
+```json
+{
+  "shield_id": "block_admin_api",
+  "package": "sglang",
+  "fixes": ["CVE-2026-82303"],
+  "mode": "observe",
+  "target": "auto",
+  "min_kernel": "5.15",
+  "hook": "cgroup_skb/ingress",
+  "ebpf_source": "",
+  "required_btf_types": [],
+  "http_ports": [8000, 8080],
+  "http_deny_paths": ["/admin", "POST /internal/eval"],
+  "block_sysctl_writes": false,
+  "block_raw_sockets": false,
+  "block_socket_families": [],
+  "denied_exec_paths": [],
+  "denied_write_paths": [],
+  "unit": "sglang.service",
+  "cgroup": "/sys/fs/cgroup/system.slice/sglang.service",
+  "k8s_namespace": "inference",
+  "k8s_pod_labels": { "app": "sglang" },
+  "selector_labels": { "tier": ["gpu"] }
+}
+```
+
+### Supported `hook` values on stock Linux (`stock_ebpf` / `auto`)
+| `hook` | Kernel program | Key fields | Needs `lsm=bpf`? |
+|---|---|---|---|
+| `cgroup_skb/ingress` | `cyberd_http_in` | `http_ports`, `http_deny_paths` | No (Linux >= 5.8) |
+| `cgroup/sysctl` | `cyberd_sysctl` | `block_sysctl_writes: true` | No (5.15+ supported) |
+| `lsm/socket_create` | `cyberd_lsm_sock` | `block_raw_sockets`, `block_socket_families` (`0..46`) | **Yes** |
+| `lsm/bprm_check_security` | `cyberd_lsm_exec` | `denied_exec_paths` | **Yes** + BTF |
+| `lsm/file_open` | `cyberd_lsm_open` | `denied_write_paths` | **Yes** + BTF |
+
+### Hard validation constraints
+- **`shield_id`** (required): unique identifier (`^[a-z0-9][a-z0-9_-]{0,47}$`). When multiple policies on a host share a `shield_id`, they merge (`enforce` overrides `observe`, booleans ORed, lists unioned).
+- **`mode`** (required): `"observe"` or `"enforce"`. MCP creation tools default an omitted `mode` to `"observe"`.
+- **`fixes`** (optional): regex `^CVE-\d{4}-\d{4,}$`.
+- **`http_ports`**: `1..65535`, max **32** ports. **Port `22` is explicitly forbidden** (hardcoded SSH protection).
+- **`http_deny_paths`**: `1..64` printable ASCII entries formatted as `"/<path>"` or `"<METHOD> /<path>"`.
+  - Minimum path length is 2 (bare `"/"` is **forbidden**).
+  - LPM trie wire key budget is **<= 44 bytes** (keep method + path concise).
+  - Works on loopback, Docker bridges, and host NICs (behind TLS termination). Captures up to 384B of HTTP headers for forensics while automatically stripping `Authorization`, `Cookie`, API keys, and secret query parameters.
+- **`block_socket_families`**: integer Linux address families `0..46` (e.g., `10` = `AF_INET6`, `17` = `AF_PACKET`). Kernel sockets (`kern != 0`) are always allowed.
+- **`ebpf_source`** (inline C source) & **`target: "full_shirudo"`**:
+  - **Requires a verified Full Shirudo node** (rejected on `partial_ebpf`).
+  - Max **64 KiB**, no NUL bytes.
+  - Statically rejects forbidden helpers: `bpf_probe_write_user`, `bpf_override_return`, `bpf_send_signal`, `bpf_send_signal_thread`.
+  - Custom compiled `.bpf.o` ELFs also enforce `< 50,000` verified BPF instructions.
+
+---
+
+## `sandbox` policies (per-service & per-pod confinement)
+
+`kind: "sandbox"` (compiled wire kind `shirudo.sandbox`, base package `app-sandbox`) confines one or
+more named workloads on a host or Kubernetes cluster.
+
+### Exact JSON schema
+```json
+{
+  "mode": "observe",
+  "networks": {
+    "corp": ["10.0.0.0/8"],
+    "deny_c2": ["198.51.100.0/24"]
+  },
+  "deny_cidrs": ["203.0.113.5/32"],
+  "fixes": ["CVE-2025-12345"],
+  "selector_labels": { "role": ["worker"] },
+  "sandboxes": [
+    {
+      "id": "api_worker",
+      "mode": "observe",
+      "paths": ["/usr/bin/api-worker"],
+      "exec": ["helper_sandbox_id"],
+      "exec_restrict": true,
+      "network": ["@corp", "10.1.0.0/16"],
+      "network_restrict": true,
+      "deny_create": ["*.sh"],
+      "deny_rename": [".env*"],
+      "deny_write": ["id_rsa"],
+      "unit": "api-worker.service",
+      "exec_paths": ["/usr/bin/api-worker"],
+      "deny_write_paths": ["/etc/app"],
+      "restart_on_apply": false,
+      "egress_deny": ["169.254.169.254/32"],
+      "cgroup": "/sys/fs/cgroup/system.slice/api-worker.service",
+      "k8s_namespace": "prod",
+      "k8s_pod_labels": { "app": "worker" }
+    }
+  ]
+}
+```
+
+### Key rules & Partial eBPF vs Full Shirudo differences
+- **Limits**: max **32** `sandboxes`, **128** `networks`, **64** patterns, **64** paths (`exec_paths`/`deny_write_paths`), 32B per side of a glob `*`.
+- **`id`**: unique per policy (`^[a-z0-9][a-z0-9_-]{0,47}$`). Duplicate IDs across different policies on the same host are auto-disambiguated (`-2`, `-3`).
+- **`paths` is optional** when any workload scope (`unit`, `cgroup`, `k8s_namespace`) is set — you do not need to guess a container's binary path to confine a Kubernetes pod.
+- **Special network group names**: network groups named `deny`, `block`, `blocked`, or prefixed `deny_`/`block_` are projected into Force Field `outbound.deny_to` (or `watch_to` in observe mode). Reference named groups inside `network` with `@name`.
+- **Full Shirudo only fields**: basename globs `deny_create`, `deny_rename`, `deny_write` (max 1 `*`) only enforce on Full Shirudo; on `partial_ebpf` use `deny_write_paths` (absolute paths) instead and check `partial_ebpf_notes` in `/preview`.
+- **Symlink/copy-proof inode matching**: on `cyberd`, `exec_paths` and `deny_write_paths` resolve `(cgroup_id, s_dev, i_ino)` in kernel BPF-LSM maps so symlinks cannot bypass them.
+
+---
+
+## `watch` policies (kernel file-open & IP observation)
+
+`kind: "watch"` (compiled wire kind `shirudo.watch`, base package `kernel-obs`) is **always
+observe-only** — it never blocks traffic or file opens.
+
+```json
+{
+  "ips": ["198.51.100.42/32"],
+  "files": [
+    { "pattern": "ssh/authorized_keys", "write_only": true }
+  ],
+  "host_files": [
+    { "path": "/etc/shadow", "write_only": false },
+    { "path": "/etc/ssh/sshd_config", "write_only": false }
+  ],
+  "selector_labels": { "env": ["prod"] }
+}
+```
+
+- **`host_files`**: absolute paths on `partial_ebpf` (`cyberd`), max **256** entries. Tracked via `kprobe/security_file_open` (`cyberd_obs_open`, map `cyberd_watched_inodes` tags `0x10000+`). **Note:** `write_only` is ignored on `partial_ebpf` (all opens are recorded).
+- **`files`**: Full Shirudo `file-watch.list` patterns (max 1 slash, no `..`).
+- **`ips`**: CIDRs/IPs watched for outbound/inbound contact.
+- Merging multiple `watch` policies unions all lists; read+write wins over `write_only`.
+
+---
+
+## Kernel version & capability matrix (and exact fallbacks)
+
+Always check a host's kernel via `cyberd selftest` or `POST /defence/policies/{id}/preview` before
+promoting `shield` or `sandbox` policies to `enforce`:
+
+| Feature / Hook | Kernel requirement | Missing capability behavior on `cyberd` |
+|---|---|---|
+| `flow_map` (`connect4`, `sendmsg4`, `sock_ops`) | Linux >= 5.5 | Loads each sub-program individually; falls back to `/proc/net` scan if a hook is rejected. `cyberd_flows` falls back from `LRUHash` to `Hash`. |
+| `obs_watch` (`raw_tp/sched_process_exec`, `kprobe/security_file_open`) | Linux >= 5.5 + `/sys/kernel/btf/vmlinux` | `obs_exec` needs **no** tracefs/debugfs. Linux < 5.5 uses `bpf_probe_read` instead of `bpf_probe_read_kernel`. |
+| `http_shield` (`cgroup_skb/ingress`) | Linux >= 5.8 (BPF ringbuf) | Fails cleanly if ringbuf unsupported; does **not** need `lsm=bpf`. |
+| `cve_shield` (`cgroup/sysctl`) | Linux >= 5.15 | On **Linux 5.15–5.16** (`< 5.17`), `LegacyCgroupSysctl` mode runs automatically: enforcement works identically, but events emit `pid=0, uid=0, comm=""` because kernels < 5.17 lack task helpers in `BPF_PROG_TYPE_CGROUP_SYSCTL`. |
+| `tc_ingress` (`TCX`) | Linux >= 6.6 | Returns `ErrTCXUnsupported` on `< 6.6` and falls back seamlessly to nftables `ff_input`. |
+| `lsm_sandbox` (`lsm/bprm_check_security`, `lsm/file_open`, `lsm/socket_create`) | `CONFIG_BPF_LSM=y` + `bpf` in `/sys/kernel/security/lsm` + BTF | **Observe mode:** degrades to `obs_watch` only (never writes systemd drop-ins). **Enforce mode (`sandbox`):** degrades to systemd drop-in (`/etc/systemd/system/<unit>.service.d/50-cyberd.conf` with `NoExecPaths`/`ExecPaths`/`ReadOnlyPaths`) + `obs_watch`. **Enforce mode (`shield` LSM):** fails apply **honestly** instead of pretending to enforce. `cyberd` never modifies GRUB. |
+
+---
+
+## Copy-pasteable recipes
+
+### 1. HTTP API Shield (block dangerous SGLang / Jupyter endpoints without restarting the app)
+```json
+{
+  "name": "Block inference admin endpoints",
+  "kind": "shield",
+  "selector": {},
+  "spec": {
+    "shield_id": "inference_http_shield",
+    "package": "sglang",
+    "fixes": ["CVE-2026-82303"],
+    "mode": "observe",
+    "target": "auto",
+    "hook": "cgroup_skb/ingress",
+    "http_ports": [8000, 8888],
+    "http_deny_paths": [
+      "POST /update_weights_from_disk",
+      "POST /api/terminals",
+      "/internal/debug"
+    ],
+    "k8s_namespace": "inference",
+    "k8s_pod_labels": { "app": "sglang" }
+  }
+}
+```
+
+### 2. Zero-reboot Sysctl Write Guard (works on Linux 5.15 LTS+)
+```json
+{
+  "name": "Block runtime sysctl writes",
+  "kind": "shield",
+  "selector": { "env": ["prod"] },
+  "spec": {
+    "shield_id": "block_sysctl_writes",
+    "mode": "observe",
+    "hook": "cgroup/sysctl",
+    "block_sysctl_writes": true
+  }
+}
+```
+
+### 3. BPF-LSM Raw Socket & Dangerous Exec Blocker (requires `bpf` in `/sys/kernel/security/lsm`)
+```json
+{
+  "name": "Block raw sockets in worker pods",
+  "kind": "shield",
+  "selector": {},
+  "spec": {
+    "shield_id": "worker_no_raw_sock",
+    "mode": "observe",
+    "hook": "lsm/socket_create",
+    "block_raw_sockets": true,
+    "block_socket_families": [17],
+    "k8s_namespace": "workers",
+    "k8s_pod_labels": { "app": "job-runner" }
+  }
+}
+```
+
+### 4. Workload Sandbox (systemd service or Kubernetes pod confinement)
+```json
+{
+  "name": "Confine billing worker",
+  "kind": "sandbox",
+  "selector": {},
+  "spec": {
+    "mode": "observe",
+    "networks": { "internal": ["10.0.0.0/8"] },
+    "sandboxes": [
+      {
+        "id": "billing_worker",
+        "k8s_namespace": "billing",
+        "k8s_pod_labels": { "app": "billing-worker" },
+        "network_restrict": true,
+        "network": ["@internal"],
+        "egress_deny": ["169.254.169.254/32"],
+        "deny_write_paths": ["/etc/billing/keys"]
+      }
+    ]
+  }
+}
+```
+
+### 5. Kernel File & IP Watch (always observe-only)
+```json
+{
+  "name": "Watch sensitive host files and IOC IP",
+  "kind": "watch",
+  "selector": {},
+  "spec": {
+    "ips": ["198.51.100.99/32"],
+    "host_files": [
+      { "path": "/etc/shadow", "write_only": false },
+      { "path": "/root/.ssh/authorized_keys", "write_only": false }
+    ]
+  }
+}
+```

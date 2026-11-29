@@ -44,6 +44,9 @@ Or copy the directories you want out of `skills/` into your agent's skills direc
 | [helix-bot-builder](skills/helix-bot-builder/SKILL.md) | helix-org bots end to end: prompts that work as runbooks, harness/model choice, bot instances and the app-key gateway for customer-facing support bots, tested page libraries as repo skills, troubleshooting, and graded eval suites (`helix org bots`, `helix org instances`, `helix org eval`, `helix session`). |
 | [helix-deploy](skills/helix-deploy/SKILL.md) | Install and debug: control plane on Compose or Helm, the **Hydra sandbox runner** that actually runs agent desktops, runtime config, health checks, logs, troubleshooting. |
 | [helix-e2e](skills/helix-e2e/SKILL.md) | Prove a deployment works end to end: org → project → agent → task → chat → approve → PR → cleanup. |
+| [helix-defence-policies](skills/helix-defence-policies/SKILL.md) | Helix Cyber Defence / Force Field / Shirudo policies: network firewalls (Security Groups), workload sandboxes, eBPF shields (HTTP, sysctl, LSM, custom BPF), file/IP watches, canary-first rollout, rollback, safe delete, REST API and MCP tools. |
+| [helix-cyberd-deploy](skills/helix-cyberd-deploy/SKILL.md) | Install, enroll, and upgrade `cyberd` on Linux (`systemd`) and Kubernetes (`DaemonSet`), onboard Full Shirudo TPM 2.0 VMs, manage ML-DSA-87 + Ed25519 signing authorities, `.hxsb` bundles, OCI uPatch trees, and 90s dead-man rollback. |
+| [helix-defence-observability](skills/helix-defence-observability/SKILL.md) | Query enforcement metrics, blocked/simulated event logs, IOC exports, live service topology, and host resources; inspect `cyberd`, `bpftool` (13 programs / 19 maps), and `nftables` (`table inet helix_cyberd`); troubleshoot rollbacks and degraded hooks. |
 
 ## Quick start
 

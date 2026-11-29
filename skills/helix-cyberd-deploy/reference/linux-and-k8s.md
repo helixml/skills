@@ -1,0 +1,197 @@
+# Installing `cyberd` on Linux Hosts and Kubernetes Clusters
+
+## Contents
+- Creating the portal asset & minting an enrollment token
+- Standalone Linux host install (`force-field-install.sh` & `cyberd install`)
+- Systemd units, capabilities & roles (`shield` vs `canary`)
+- Kubernetes DaemonSet deployment (`helix-cyber`)
+- Config, state, runtime directories & environment variables
+- Node labels (`/etc/cyberd/node-labels.env`)
+- Manual upgrades (`cyberd update`) & clean uninstall
+
+---
+
+## Creating the portal asset & minting an enrollment token
+
+1. **Create the asset** (`provider: "shirudo"`, `kind: "host"`):
+   ```bash
+   ASSET_ID=$(curl -fsS -X POST "$CYBER_URL/api/ptaas/defence/assets" \
+     -H "Authorization: $CYBER_TOKEN" -H 'content-type: application/json' \
+     -d '{
+       "name": "prod-api-01",
+       "kind": "host",
+       "provider": "shirudo",
+       "endpoint": "prod-api-01.internal",
+       "consents": ["inspect", "enforce"],
+       "consent_ref": "shirudo-active-enforcement"
+     }' | jq -r .asset.id)
+   ```
+   *(Do **not** pass `secret` for `shirudo` assets — the portal mints a single-use `she_...` enrollment token and exchanges it for a per-node `shk_...` bearer token + Ed25519 keypair.)*
+
+2. **Generate the onboarding bundle / token** (15-minute TTL):
+   - REST: `POST $CYBER_URL/api/ptaas/defence/assets/$ASSET_ID/shirudo/bundle` or `GET .../shirudo/install-prompt`
+   - MCP: `defence_shirudo_install_instructions(asset_id)`
+
+---
+
+## Standalone Linux host install (`force-field-install.sh` & `cyberd install`)
+
+### Installer script URLs (all aliases serve the same script + `X-Script-SHA256`)
+- `$CYBER_URL/api/ptaas/defence/shirudo/v1/install.sh`
+- `$CYBER_URL/api/ptaas/defence/cyberd/v1/install.sh`
+- `https://cyber.helix.ml/force-field-install.sh`
+
+### Key flags for `force-field-install.sh`
+| Flag | Purpose |
+|---|---|
+| `--check-only` | Read-only preflight returning JSON (`available_features`, `active_hooks: []`). Exits `3` on blockers without burning token. |
+| `--enroll-token-file <path>` | Path to `0600` file with `she_...` token (recommended; avoids argv exposure). |
+| `--api <url>` | Portal base URL (default `https://cyber.helix.ml`). |
+| `--mode auto\|partial_ebpf\|full_shirudo` | Force mode or auto-detect (default `auto`). |
+| `--roles shield\|canary\|shield,canary` | Composable `cyberd` roles (installer default `shield`; `cyberd install` default `shield,canary`). |
+| `--cyberd-bin <path>` | Air-gapped / pre-staged binary path. |
+| `--dry-run` | Validate preflight without mutating host or burning token. |
+| `--config-dir <dir>` | Relocate config dir; automatically implies `--no-host-mutate` unless `--allow-host-mutate` is passed. |
+| `uninstall` | Stop and remove `cyberd` / Force Field / Shirudo host state. |
+
+### Binary download precedence (`partial_ebpf`)
+1. `--cyberd-bin <path>` (local file)
+2. `$CYBERD_PACKAGE_URL`
+3. Portal release endpoint: `GET $CYBER_URL/api/ptaas/defence/cyberd/v1/releases/{amd64|arm64}` (verified against `X-Binary-SHA256`)
+4. GHCR package: `ghcr.io/helixml/cyberd-packages:latest` (`.deb`, `.rpm`, `.apk`, `.tar.gz`, static binaries + `SHA256SUMS`)
+
+### Direct `cyberd install` (if you already installed the `.deb`/`.rpm`/binary)
+```bash
+sudo cyberd install \
+  --api "$CYBER_URL" \
+  --enroll-token-file /tmp/cyberd.tok \
+  --roles shield,canary
+```
+Token prefix routing inside `cyberd install`:
+- `she_...` → `POST /api/ptaas/defence/shirudo/v1/enroll` (burns token atomically, writes `/etc/cyberd/config.json`, `/etc/cyberd/node_ed25519.pem`, `/etc/cyberd/authority.json`, `/etc/cyberd/node-labels.env`)
+- `cwe_...` → `POST /api/ptaas/canary-agent/enroll` (canary enrollment)
+- `cw_...` → direct canary bearer token
+
+---
+
+## Systemd units, capabilities & roles (`shield` vs `canary`)
+
+`cyberd install` writes two systemd units under `/etc/systemd/system/`:
+
+1. **`cyberd.service`** (`Type=simple`, `Restart=always`, `RestartSec=5s`, `NoNewPrivileges=yes`, `PrivateTmp=yes`):
+   - **`shield` role** (`--roles shield` or `shield,canary`):
+     - Capabilities: `CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_SYS_PTRACE`
+     - `ProtectSystem=full`, `ReadWritePaths=-/run/cyberd -/var/lib/cyberd -/etc/cyberd -/sys/fs/bpf -/sys/fs/cgroup`
+     - `MemoryMax=512M`, `CPUQuota=20%`
+   - **Canary-only role** (`--roles canary`, honeypot mode):
+     - **`CapabilityBoundingSet=` (ZERO capabilities!)**
+     - `ProtectSystem=strict`, `ReadWritePaths=-/etc/cyberd -/var/lib/cyberd` + canary plant roots (`/root /home /opt /srv /data /mnt /var/backups /var/www /var/lib/jenkins`)
+2. **`cyberd-watchdog.service` + `cyberd-watchdog.timer`**:
+   - Fires `OnBootSec=1min`, `OnUnitActiveSec=30s`, running `/usr/local/bin/cyberd watchdog`.
+   - Independently enforces the 90s dead-man rollback even if `cyberd.service` crashes mid-apply.
+
+---
+
+## Kubernetes DaemonSet deployment (`helix-cyber`)
+
+For Kubernetes clusters, register one parent cluster asset in the portal, mint a cluster enrollment
+token, and deploy the rendered DaemonSet YAML (`GET /defence/assets/{id}/shirudo/install-prompt`).
+
+### How `--cluster-enroll` works
+- On first boot, if `/etc/cyberd/config.json` is missing and `/var/run/secrets/cyberd/enroll-token`
+  exists, `cyberd run --cluster-enroll --k8s-cluster <cluster>` auto-enrolls the node without burning
+  the cluster bootstrap token.
+- The portal idempotently creates a child node asset `k8s://<cluster>/<node>` with label
+  `k8s.parent_asset=<parent.id>` and mints a unique `shk_...` token per node.
+
+### Required DaemonSet spec invariants
+- **Image**: `ghcr.io/helixml/cyberd:latest` (`alpine:3.21` + `ca-certificates` + **`nftables`**).
+- **Namespace / RBAC**: `helix-cyber` namespace; Secret `cyberd-enroll` (`0400`, key `enroll-token`); `ClusterRole` `helix-cyberd-node-reader` granting `get, list, watch` on core `pods`, `nodes`, `services`.
+- **Pod networking & PIDs**:
+  - `hostNetwork: true`, `dnsPolicy: ClusterFirstWithHostNet`
+  - **`hostPID: false`** (intentional — reads host PIDs & netns via read-only `/host/proc` instead!)
+  - `tolerations: [{operator: Exists}]`, `RollingUpdate` (`maxUnavailable: 1`)
+- **SecurityContext**:
+  - `privileged: false`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `appArmorProfile: {type: Unconfined}`
+  - `capabilities: {drop: ["ALL"], add: ["BPF", "PERFMON", "NET_ADMIN", "SYS_ADMIN", "SYS_RESOURCE", "DAC_READ_SEARCH", "SYS_PTRACE"]}`
+- **Resources**: requests `25m` CPU / `48Mi` RAM; limits `200m` CPU / `192Mi` RAM.
+- **11 required volume mounts**:
+  - `/var/run/secrets/cyberd` (Secret `cyberd-enroll`, `ro`)
+  - `/var/lib/cyberd`, `/etc/cyberd`, `/run/cyberd` (`hostPath` `DirectoryOrCreate`, `rw`)
+  - **`/host/proc` ← host `/proc`** (`Directory`, `ro`) — required for `ResolveHostTGID`, multi-netns `SOCK_DESTROY`, and flowmap
+  - `/run/containerd` ← host `/run/containerd` (`DirectoryOrCreate`, `ro`)
+  - `/sys/kernel/btf`, `/sys/kernel/security` (`DirectoryOrCreate`, `ro`) — *no debugfs/tracefs needed*
+  - **`/sys/fs/bpf`** (`DirectoryOrCreate`, **`mountPropagation: HostToContainer`**, `rw`) — zero-gap BPF link pinning
+  - `/sys/fs/cgroup` (`Directory`, `ro`)
+  - `/etc/machine-id` (`FileOrCreate`, `ro`)
+- **CNI coexistence**: `cyberd_tc_in` returns `TC_ACT_UNSPEC` (`-1` / `TCX_NEXT`) and `nftables` only touches `table inet helix_cyberd`, so Cilium, Calico, Flannel, AWS VPC CNI, and kube-proxy continue untouched.
+
+### Verify DaemonSet rollout
+```bash
+kubectl -n helix-cyber get ds,pods -o wide
+kubectl -n helix-cyber exec ds/cyberd -- cyberd status
+kubectl -n helix-cyber exec ds/cyberd -- cyberd selftest
+kubectl auth can-i list pods --as=system:serviceaccount:helix-cyber:cyberd
+```
+
+---
+
+## Config, state, runtime directories & environment variables
+
+| Path | Mode | Contents |
+|---|---|---|
+| `/etc/cyberd/config.json` | `0600` | Portal URL, `shk_...` bearer token, roles, canary token, cluster/node ID |
+| `/etc/cyberd/authority.json` | `0600` | Pinned org signing authority (ML-DSA-87 + Ed25519 pubkeys + `revoked_key_ids`) |
+| `/etc/cyberd/node_ed25519.pem` | `0600` | Per-node Ed25519 private key signing heartbeats |
+| `/etc/cyberd/node-labels.env` | `0600` | Operator-owned `KEY=VAL` labels (max 64 entries, 128B key/val) |
+| `/etc/cyberd/traps.json` | `0600` | Canary bait file inventory (auto-imports legacy `/etc/canary-agent/traps.tsv`) |
+| `/var/lib/cyberd/quarantine.jsonl` | `0600` | SHA-256 hashes of bundles rejected after failed apply/self-check/deadman |
+| `/var/lib/cyberd/counters.json` | `0600` | Persisted eBPF counter checkpoint (prevents delta spikes across restarts) |
+| `/run/cyberd/pending-confirm.json` | `0644` | Active 90s dead-man's switch state during policy rollout |
+| `/run/cyberd/canary-watcher.lock` | — | `flock` held by live canary watcher so `cyberd canary verify` does not self-trip |
+| `/sys/fs/bpf/cyberd/{programs,links,maps}` | `0700` | Pinned bpffs objects for zero-drop daemon restarts |
+
+**Override env vars**: `CYBERD_CONFIG_DIR`, `CYBERD_STATE_DIR`, `CYBERD_RUN_DIR`, `CYBERD_UNIT_DIR`,
+`CYBERD_BIN`, `CYBERD_TRAPS_PATH`, `CYBERD_BPF_PIN_ROOT`, `CYBERD_CGROUP_ROOT`,
+`CYBERD_DEFAULT_CGROUP`, `CYBERD_TC_IFACE`, `CYBERD_PLANT_ROOTS`, `CYBERD_PORTAL_URL`,
+`CYBERD_CLUSTER_NAME` / `CLUSTER_NAME`, `NODE_NAME`.
+
+---
+
+## Node labels (`/etc/cyberd/node-labels.env`)
+
+- Format: one `KEY=VALUE` per line (`0600`, max 64 lines).
+- Seeded once on enroll (or first bundle if missing); **never overwritten** after that.
+- Before applying a bundle, `cyberd` checks the manifest's `node_selector` against this file and
+  **refuses** bundles whose labels do not match.
+- Labels are reported back in every signed heartbeat (`node_labels`); the portal's
+  `shirudo.node.labels` check flags drift against the asset record.
+
+---
+
+## Manual upgrades (`cyberd update`) & clean uninstall
+
+`cyberd` **never auto-updates**. Operators upgrade manually as root:
+
+```bash
+# Default: tries auto (portal releases or GHCR), verifies OCI digest + SHA256SUMS
+sudo cyberd update --source ghcr --tag latest
+# Or pin an exact SHA-256 checksum
+sudo cyberd update --source portal --sha256 <expected_hex>
+sudo systemctl restart cyberd
+```
+
+For Kubernetes, update the DaemonSet image tag (`ghcr.io/helixml/cyberd:<tag>`) and let the
+`RollingUpdate` (`maxUnavailable: 1`) roll across nodes — pinned BPF links under
+`/sys/fs/bpf/cyberd` preserve protection with zero gap during restart.
+
+### Clean uninstall
+```bash
+sudo cyberd uninstall
+# Or via the installer script:
+sudo bash force-field-install.sh uninstall
+```
+`cyberd uninstall` stops/disables `cyberd.service` and `cyberd-watchdog.timer`, removes unit files
+and credentials (`config.json`, `authority.json`, `node_ed25519.pem`), and intentionally preserves
+`traps.json` and planted canary bait files. To permanently withdraw a node from the portal side and
+push a signed `shirudo.revoke` clear op, call `POST /api/ptaas/defence/assets/{id}/revoke`.
