@@ -1,0 +1,139 @@
+# Troubleshooting Force Field / Shirudo & `cyberd`
+
+## Contents
+- Policy keeps rolling back or is quarantined
+- `firewall` apply fails with missing `nft` in Kubernetes
+- `bpffs` mount error on startup
+- LSM sandbox degrades to systemd drop-in or `shield` LSM enforce fails
+- Kubernetes pod names missing or daemon self-events not filtered
+- `cyberd_sysctl` events show `pid=0` and empty `comm` on Linux 5.15 LTS
+- Bundle skipped due to node selector mismatch
+- Policy creation fails with SSH lockout validation error (400)
+- Policy rollout returns 409 (canary, rollback plan, or kill switch)
+- Safe delete returns 409 (`verifying` or active traps)
+- Policy rejected for wrong node platform (`firewall` on Full Shirudo / `ebpf_source` on Partial eBPF)
+- Offline host still shows stale policy after delete or rollback
+
+---
+
+## Policy keeps rolling back or is quarantined
+
+- **Cause**: One of the 90-second dead-man's switch `SelfCheck` gates failed (local `127.0.0.1:<sshPort>`, kubelet `127.0.0.1:10248/healthz`, `$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT`, or portal heartbeat confirmation), so `cyberd` restored the previous snapshot and added the bundle SHA-256 to `/var/lib/cyberd/quarantine.jsonl`.
+- **Check**:
+  ```bash
+  cat /var/lib/cyberd/quarantine.jsonl
+  journalctl -u cyberd -u cyberd-watchdog -n 100 --no-pager
+  # Or on K8s:
+  kubectl -n helix-cyber logs <pod> --tail=100
+  ```
+- **Fix**: Fix the policy rule that broke SSH/kubelet/apiserver/portal reachability, create a new revision (which mints a new bundle SHA-256 and higher `policy_seq`), and roll it out. For immediate local recovery on a host: `sudo cyberd rollback --force`.
+
+---
+
+## `firewall` apply fails with missing `nft` in Kubernetes
+
+- **Cause**: Custom container image omitted the `nftables` package. Stock `ghcr.io/helixml/cyberd:latest` installs `nftables` (`apk add nftables`).
+- **Check**: `kubectl -n helix-cyber exec <pod> -- which nft`
+- **Fix**: Switch the DaemonSet image to `ghcr.io/helixml/cyberd:latest` (or install `nftables` in your image) and roll the DaemonSet.
+
+---
+
+## `bpffs` mount error on startup
+
+- **Cause**: `/sys/fs/bpf` is plain `tmpfs` or container rootfs instead of a real `bpf` filesystem (`BPF_FS_MAGIC`).
+- **Check**: `mount | grep '/sys/fs/bpf'` (must show `type bpf`).
+- **Fix**:
+  - Linux host: `sudo mount -t bpf bpffs /sys/fs/bpf` (and add to `/etc/fstab`).
+  - Kubernetes DaemonSet: ensure `/sys/fs/bpf` is mounted from host with `mountPropagation: HostToContainer`.
+
+---
+
+## LSM sandbox degrades to systemd drop-in or `shield` LSM enforce fails
+
+- **Cause**: Kernel does not have BPF-LSM active (`bpf` missing from `/sys/kernel/security/lsm`). `cyberd` intentionally never edits GRUB.
+  - `sandbox` in `observe` degrades to `obs_watch`; in `enforce` degrades to `/etc/systemd/system/<unit>.service.d/50-cyberd.conf`.
+  - `shield` with `lsm/*` hook in `enforce` refuses apply honestly instead of faking enforcement.
+- **Check**:
+  ```bash
+  cat /sys/kernel/security/lsm        # must contain "bpf"
+  ls -l /sys/kernel/btf/vmlinux       # must exist for lsm_exec / lsm_open
+  ```
+- **Fix**: Either use non-LSM hooks (`firewall`, `cgroup_skb/ingress` HTTP shield, `cgroup/sysctl`), or enable `lsm=...,bpf` in the host kernel boot parameters and reboot.
+
+---
+
+## Kubernetes pod names missing or daemon self-events not filtered
+
+- **Cause**: Either the DaemonSet is missing the host `/proc` → `/host/proc` mount (required because `hostPID: false`), or the `cyberd` ServiceAccount lacks `get/list/watch` on `pods`/`services`/`nodes`.
+- **Check**:
+  ```bash
+  kubectl -n helix-cyber exec <pod> -- ls /host/proc/1/status
+  kubectl auth can-i list pods --as=system:serviceaccount:helix-cyber:cyberd
+  kubectl -n helix-cyber exec <pod> -- bpftool map dump pinned /sys/fs/bpf/cyberd/maps/cyberd_config
+  ```
+- **Fix**: Ensure the DaemonSet mounts host `/proc` at `/host/proc` (`readOnly: true`) and applies the `helix-cyberd-node-reader` `ClusterRole` + `ClusterRoleBinding`.
+
+---
+
+## `cyberd_sysctl` events show `pid=0` and empty `comm` on Linux 5.15 LTS
+
+- **Cause**: Expected compatibility behavior (`LegacyCgroupSysctl`). Linux kernels `< 5.17` do not expose `bpf_get_current_pid_tgid`/`uid_gid`/`comm` to `BPF_PROG_TYPE_CGROUP_SYSCTL`, so `cyberd` automatically omits those helpers to pass the verifier.
+- **Check**: `uname -r` (if `< 5.17`, this is normal).
+- **Fix**: No action needed — sysctl write blocking and counting are still active. Upgrade to Linux `>= 5.17` only if you need per-event PID/comm attribution on sysctl attempts.
+
+---
+
+## Bundle skipped due to node selector mismatch
+
+- **Cause**: `/etc/cyberd/node-labels.env` does not satisfy the policy's `selector` (node labels are operator-owned after initial seed and are never overwritten by later bundles).
+- **Check**: `sudo cat /etc/cyberd/node-labels.env` and check the portal's `shirudo.node.labels` posture check.
+- **Fix**: Update `/etc/cyberd/node-labels.env` (`0600`, `KEY=VALUE` lines) on the host to match the intended labels (or update the policy's `selector`), then wait for the next 60s poll.
+
+---
+
+## Policy creation fails with SSH lockout validation error (400)
+
+- **Cause**: `inbound.deny_from` contains `0.0.0.0/0` or `::/0`; or `inbound.default: "drop"` / an `inbound.deny` rule blocks TCP/22 without an explicit SSH allow rule and opt-in flag; or `http_ports` includes `22`; or `http_deny_paths` includes `"/"`.
+- **Fix**:
+  - Replace `deny_from: ["0.0.0.0/0"]` with `inbound.default: "drop"` + explicit `inbound.allow` rules.
+  - Add an explicit TCP/22 `allow` rule and set `"allow_restricted_ssh": true` (if restricted to specific CIDRs), or `"allow_no_ssh": true` (only if you intentionally run without SSH).
+  - Never include port `22` in `http_ports` or bare `"/"` in `http_deny_paths`.
+
+---
+
+## Policy rollout returns 409 (canary, rollback plan, or kill switch)
+
+- **Cause**: One of four guards triggered:
+  1. `canary_asset` was specified, but that canary does not yet have `status == "verified"` for the exact `policy_revision`.
+  2. Direct `POST /defence/actions` omitted `rollback_plan`.
+  3. Target asset has `enforcement_mode: "observe"`, `enforcement_paused: true`, missing `enforce` consent, or empty `consent_ref`.
+  4. Global kill switch (`GET /defence/enforcement`) is OFF (or non-Shirudo asset lacks split write credentials).
+- **Fix**: Verify the canary first (`GET /defence/actions?asset=<canary>`), check `POST /defence/policies/{id}/preview` for per-asset eligibility reasons, and check `GET /defence/enforcement`.
+
+---
+
+## Safe delete returns 409 (`verifying` or active traps)
+
+- **Cause**:
+  - Deleting a policy while an action is mid-`verifying` (Phase 1 guard).
+  - Deleting an asset that still has active (non-retired) Tripwire traps.
+- **Fix**:
+  - Wait for the `verifying` action to finish (or roll it back via `POST /defence/actions/{id}/rollback`), then retry `DELETE /defence/policies/{id}`.
+  - Retire active traps before deleting an asset, or call `POST /defence/assets/{id}/revoke` to permanently withdraw credentials and push `shirudo.revoke`.
+
+---
+
+## Policy rejected for wrong node platform
+
+- **Cause**:
+  - `kind: "firewall"` is only supported on `partial_ebpf` (`cyberd`) hosts, never `full_shirudo`.
+  - Inline `ebpf_source`, `target: "full_shirudo"`, and sandbox glob fields `deny_create`/`deny_rename`/`deny_write` require a verified `full_shirudo` node.
+- **Check**: Run `POST /defence/policies/{id}/preview` and inspect `partial_ebpf_notes`.
+- **Fix**: Use `sandbox` (`deny_write_paths`) or typed `shield` hooks (`cgroup_skb/ingress`, `cgroup/sysctl`, `lsm/*`) on `partial_ebpf` hosts; target `full_shirudo` nodes with a label selector for custom `.bpf.c`.
+
+---
+
+## Offline host still shows stale policy after delete or rollback
+
+- **Cause**: The host missed the push while offline (`convergence: "on_reconnect"`).
+- **Fix**: No manual intervention required. As soon as `cyberd` reconnects and polls `GET /defence/shirudo/v1/policy`, the portal automatically prunes any deleted/disabled policy from `applied_policies` and mints a higher `policy_seq` bundle that cleanly removes the old rules.
