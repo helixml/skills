@@ -2,12 +2,12 @@
 
 ## Contents
 - Creating the portal asset & minting an enrollment token
-- Standalone Linux host install (`force-field-install.sh` & `cyberd install`)
+- Standalone Linux host install (`cyberd-install.sh`)
 - Systemd units, capabilities & roles (`shield` vs `canary`)
-- Kubernetes DaemonSet deployment (`helix-cyber`)
+- Kubernetes install (Helm chart `oci://ghcr.io/helixml/charts/cyberd`)
 - Config, state, runtime directories & environment variables
 - Node labels (`/etc/cyberd/node-labels.env`)
-- Manual upgrades (`cyberd update`) & clean uninstall
+- Upgrades & clean uninstall
 
 ---
 
@@ -34,33 +34,52 @@
 
 ---
 
-## Standalone Linux host install (`force-field-install.sh` & `cyberd install`)
+## Standalone Linux host install (`cyberd-install.sh`)
 
-### Installer script URLs (all aliases serve the same script + `X-Script-SHA256`)
-- `$CYBER_URL/api/ptaas/defence/shirudo/v1/install.sh`
-- `$CYBER_URL/api/ptaas/defence/cyberd/v1/install.sh`
-- `https://cyber.helix.ml/force-field-install.sh`
+Served by the portal at `$CYBER_URL/cyberd-install.sh` (alias
+`$CYBER_URL/api/ptaas/defence/cyberd/v1/install.sh`, response header `X-Script-SHA256`).
+Full Shirudo (TPM 2.0) hosts use `force-field-install.sh` instead — see
+[full-shirudo-and-bundles.md](full-shirudo-and-bundles.md).
 
-### Key flags for `force-field-install.sh`
-| Flag | Purpose |
+```bash
+export CYBERD_ENROLL_TOKEN='she_...'
+curl --proto '=https' --tlsv1.2 -fsSL "$CYBER_URL/cyberd-install.sh" \
+  | sudo --preserve-env=CYBERD_ENROLL_TOKEN bash -s -- --url "$CYBER_URL"
+```
+
+What it does, in order:
+1. Requires root + Linux + amd64/arm64; reads the token **before** downloading anything.
+2. Resolves `ghcr.io/helixml/cyberd-packages:<version>` anonymously (public) and picks
+   `.deb` (dpkg) → `.rpm` (rpm) → `.apk` (apk) → static `cyberd-linux-<arch>`.
+3. Verifies the download against the OCI layer digest **and** the release `SHA256SUMS`.
+4. Installs it, creates `/etc/cyberd` + `/var/lib/cyberd` (`0700`), and runs
+   `printf '%s\n' "$TOKEN" | cyberd install --url … --enroll-token-file - --roles …`
+   (`printf` is a builtin, so the token is never in any argv or file).
+5. `cyberd install` writes and starts `cyberd.service` + `cyberd-watchdog.timer`.
+
+### Flags & environment
+| Flag / env | Purpose |
 |---|---|
-| `--check-only` | Read-only preflight returning JSON (`available_features`, `active_hooks: []`). Exits `3` on blockers without burning token. |
-| `--enroll-token-file <path>` | Path to `0600` file with `she_...` token (recommended; avoids argv exposure). |
-| `--api <url>` | Portal base URL (default `https://cyber.helix.ml`). |
-| `--mode auto\|partial_ebpf\|full_shirudo` | Force mode or auto-detect (default `auto`). |
-| `--roles shield\|canary\|shield,canary` | Composable `cyberd` roles (installer default `shield`; `cyberd install` default `shield,canary`). |
-| `--cyberd-bin <path>` | Air-gapped / pre-staged binary path. |
-| `--dry-run` | Validate preflight without mutating host or burning token. |
-| `--config-dir <dir>` | Relocate config dir; automatically implies `--no-host-mutate` unless `--allow-host-mutate` is passed. |
-| `uninstall` | Stop and remove `cyberd` / Force Field / Shirudo host state. |
+| `install` (default) / `upgrade` / `uninstall` | Action. `install` on an enrolled host (`/etc/cyberd/config.json` present) upgrades in place without a token. |
+| `CYBERD_ENROLL_TOKEN` env | Token source #1 for non-interactive installs (`sudo --preserve-env=CYBERD_ENROLL_TOKEN`). |
+| `--enroll-token-file <path>` | Token source #2; the file is deleted after a successful enrollment. |
+| *(interactive)* | Without either, prompts on `/dev/tty` with echo off. |
+| `--enroll-token <tok>` | **Refused** — tokens never ride in argv. |
+| `--url <portal>` | Portal base URL (default `https://cyber.helix.ml`). |
+| `--version <ver>` | Release tag in `cyberd-packages` (default `latest`). |
+| `--roles shield\|canary\|shield,canary` | Default `shield`. |
+| `--method auto\|package\|binary` | Force native package or static binary. |
+| `--reenroll` | Enroll again on an already-enrolled host. |
+| `--purge` | With `uninstall`: also delete `/etc/cyberd` and `/var/lib/cyberd`. |
 
-### Binary download precedence (`partial_ebpf`)
-1. `--cyberd-bin <path>` (local file)
-2. `$CYBERD_PACKAGE_URL`
-3. Portal release endpoint: `GET $CYBER_URL/api/ptaas/defence/cyberd/v1/releases/{amd64|arm64}` (verified against `X-Binary-SHA256`)
-4. GHCR package: `ghcr.io/helixml/cyberd-packages:latest` (`.deb`, `.rpm`, `.apk`, `.tar.gz`, static binaries + `SHA256SUMS`)
+Gotchas:
+- If `sudo` refuses `--preserve-env` (restrictive sudoers), drop the `export` and run
+  `curl … | sudo bash -s -- --url …` interactively — it prompts for the token.
+- Without systemd (Alpine/OpenRC, containers) cyberd is installed and enrolled but you must
+  run `cyberd run` under your own init system.
+- `.apk` packages are unsigned; `apk add --allow-untrusted` is safe only because step 3 verified them.
 
-### Direct `cyberd install` (if you already installed the `.deb`/`.rpm`/binary)
+### Direct `cyberd install` (binary already on the host, e.g. air-gapped)
 ```bash
 sudo cyberd install \
   --api "$CYBER_URL" \
@@ -92,10 +111,33 @@ Token prefix routing inside `cyberd install`:
 
 ---
 
-## Kubernetes DaemonSet deployment (`helix-cyber`)
+## Kubernetes install (Helm chart)
 
-For Kubernetes clusters, register one parent cluster asset in the portal, mint a cluster enrollment
-token, and deploy the rendered DaemonSet YAML (`GET /defence/assets/{id}/shirudo/install-prompt`).
+Register one parent cluster asset in the portal, mint its token, and install the public chart
+(source `charts/cyberd` in `helixml/cyber`; chart version == cyberd version == image tag):
+
+```bash
+helm upgrade --install cyberd oci://ghcr.io/helixml/charts/cyberd \
+  --namespace helix-cyber --create-namespace \
+  --set portal.url="$CYBER_URL" \
+  --set cluster.name=<cluster-asset-endpoint> \
+  --set-file enrollment.token=<(printf '%s' 'she_...')
+```
+
+Key values (`helm show values oci://ghcr.io/helixml/charts/cyberd`):
+
+| Value | Default | Notes |
+|---|---|---|
+| `cluster.name` | *(required)* | Must match the cluster asset's endpoint. Install fails fast if empty. |
+| `enrollment.token` / `enrollment.existingSecret` + `secretKey` | — / `enroll-token` | One is required. Use `existingSecret` with External Secrets etc. |
+| `portal.url` | `https://cyber.helix.ml` | |
+| `image.tag` / `image.digest` | chart `appVersion` / — | Digest pins immutably. |
+| `tolerations` | `[{operator: Exists}]` | Every node, incl. control plane. |
+| `nodeSelector` / `affinity` | `kubernetes.io/os: linux` / `{}` | |
+| `priorityClassName` | `""` | Set `system-node-critical` where the cluster allows it outside `kube-system`. |
+| `hostPaths.criSocketDir` | `/run/containerd` | k3s: `/run/k3s/containerd`; CRI-O: `/var/run/crio`. |
+| `appArmorProfile` | `Unconfined` | Field on K8s ≥ 1.30, legacy annotation below. |
+| `rbac.create`, `serviceAccount.*`, `resources`, `livenessProbe.*`, `extraEnv` | | |
 
 ### How `--cluster-enroll` works
 - On first boot, if `/etc/cyberd/config.json` is missing and `/var/run/secrets/cyberd/enroll-token`
@@ -104,9 +146,9 @@ token, and deploy the rendered DaemonSet YAML (`GET /defence/assets/{id}/shirudo
 - The portal idempotently creates a child node asset `k8s://<cluster>/<node>` with label
   `k8s.parent_asset=<parent.id>` and mints a unique `shk_...` token per node.
 
-### Required DaemonSet spec invariants
+### DaemonSet invariants the chart guarantees (do not override)
 - **Image**: `ghcr.io/helixml/cyberd:latest` (`alpine:3.21` + `ca-certificates` + **`nftables`**).
-- **Namespace / RBAC**: `helix-cyber` namespace; Secret `cyberd-enroll` (`0400`, key `enroll-token`); `ClusterRole` `helix-cyberd-node-reader` granting `get, list, watch` on core `pods`, `nodes`, `services`.
+- **Namespace / RBAC**: release namespace (`helix-cyber`); Secret `<release>-enroll` mounted `0400` at `/var/run/secrets/cyberd/enroll-token`; `ClusterRole` `<release>-node-reader` granting `get, list, watch` on core `pods`, `nodes`, `services`.
 - **Pod networking & PIDs**:
   - `hostNetwork: true`, `dnsPolicy: ClusterFirstWithHostNet`
   - **`hostPID: false`** (intentional — reads host PIDs & netns via read-only `/host/proc` instead!)
@@ -123,7 +165,7 @@ token, and deploy the rendered DaemonSet YAML (`GET /defence/assets/{id}/shirudo
   - `/sys/kernel/btf`, `/sys/kernel/security` (`DirectoryOrCreate`, `ro`) — *no debugfs/tracefs needed*
   - **`/sys/fs/bpf`** (`DirectoryOrCreate`, **`mountPropagation: HostToContainer`**, `rw`) — zero-gap BPF link pinning
   - `/sys/fs/cgroup` (`Directory`, `ro`)
-  - `/etc/machine-id` (`FileOrCreate`, `ro`)
+  - `/etc/machine-id` (`File`, `ro`)
 - **CNI coexistence**: `cyberd_tc_in` returns `TC_ACT_UNSPEC` (`-1` / `TCX_NEXT`) and `nftables` only touches `table inet helix_cyberd`, so Cilium, Calico, Flannel, AWS VPC CNI, and kube-proxy continue untouched.
 
 ### Verify DaemonSet rollout
@@ -169,28 +211,36 @@ kubectl auth can-i list pods --as=system:serviceaccount:helix-cyber:cyberd
 
 ---
 
-## Manual upgrades (`cyberd update`) & clean uninstall
+## Upgrades & clean uninstall
 
-`cyberd` **never auto-updates**. Operators upgrade manually as root:
+`cyberd` **never auto-updates**. Operators upgrade manually as root. Preferred on hosts — re-run
+the installer (keeps enrollment, restarts `cyberd.service`, no-op when already current):
 
 ```bash
-# Default: tries auto (portal releases or GHCR), verifies OCI digest + SHA256SUMS
+curl --proto '=https' --tlsv1.2 -fsSL "$CYBER_URL/cyberd-install.sh" | sudo bash -s -- upgrade
+```
+
+The binary can also update itself (replaces the file only; packages stay at the old version):
+
+```bash
 sudo cyberd update --source ghcr --tag latest
 # Or pin an exact SHA-256 checksum
 sudo cyberd update --source portal --sha256 <expected_hex>
 sudo systemctl restart cyberd
 ```
 
-For Kubernetes, update the DaemonSet image tag (`ghcr.io/helixml/cyberd:<tag>`) and let the
-`RollingUpdate` (`maxUnavailable: 1`) roll across nodes — pinned BPF links under
+For Kubernetes, `helm upgrade cyberd oci://ghcr.io/helixml/charts/cyberd -n helix-cyber --reuse-values`
+(optionally `--version <ver>`) and let the `RollingUpdate` (`maxUnavailable: 1`) roll across nodes — pinned BPF links under
 `/sys/fs/bpf/cyberd` preserve protection with zero gap during restart.
 
 ### Clean uninstall
 ```bash
-sudo cyberd uninstall
-# Or via the installer script:
-sudo bash force-field-install.sh uninstall
+curl --proto '=https' --tlsv1.2 -fsSL "$CYBER_URL/cyberd-install.sh" | sudo bash -s -- uninstall [--purge]
+# Kubernetes:
+helm uninstall cyberd --namespace helix-cyber
 ```
+The installer runs `cyberd uninstall`, removes `/sys/fs/bpf/cyberd` pins (detaching eBPF
+programs) and `table inet helix_cyberd`, then removes the package or binary.
 `cyberd uninstall` stops/disables `cyberd.service` and `cyberd-watchdog.timer`, removes unit files
 and credentials (`config.json`, `authority.json`, `node_ed25519.pem`), and intentionally preserves
 `traps.json` and planted canary bait files. To permanently withdraw a node from the portal side and
