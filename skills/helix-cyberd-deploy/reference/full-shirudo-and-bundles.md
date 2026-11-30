@@ -115,7 +115,6 @@ Declared centrally in `ptaas/cfg/config.go`:
 | Env var | Default | Purpose |
 |---|---|---|
 | `PTAAS_CYBERD_RELEASE_DIR` | `/app/releases` | Directory holding `cyberd-linux-amd64` & `cyberd-linux-arm64` served by `/defence/cyberd/v1/releases/{arch}` |
-| `CYBERD_IMAGE` | `ghcr.io/helixml/cyberd:latest` | Container image rendered into Kubernetes DaemonSet manifests |
 | `PTAAS_CREDENTIAL_KEY` | *(required)* | 32-byte base64 AES-256-GCM key sealing asset creds, signing keys & canaries (**never rotate casually — orphans sealed secrets**) |
 | `PTAAS_DEFENCE_METRICS_DIR` | `<pb_data>/defence_metrics` | zstd Parquet storage for enforcement & host resource metrics |
 | `PTAAS_DEFENCE_METRICS_KEEP_DAYS` | `90` | Parquet retention days |
