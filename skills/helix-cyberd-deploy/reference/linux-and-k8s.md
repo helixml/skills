@@ -128,7 +128,7 @@ Key values (`helm show values oci://ghcr.io/helixml/charts/cyberd`):
 
 | Value | Default | Notes |
 |---|---|---|
-| `cluster.name` | *(required)* | Must match the cluster asset's endpoint. Install fails fast if empty. |
+| `cluster.name` | *(required)* | Cluster name nodes enroll under (`k8s://<cluster>/<node>`); the portal's command pre-fills the asset's sanitized endpoint. Install fails fast if empty. |
 | `enrollment.token` / `enrollment.existingSecret` + `secretKey` | — / `enroll-token` | One is required. Use `existingSecret` with External Secrets etc. |
 | `portal.url` | `https://cyber.helix.ml` | |
 | `image.tag` / `image.digest` | chart `appVersion` / — | Digest pins immutably. |
@@ -137,6 +137,7 @@ Key values (`helm show values oci://ghcr.io/helixml/charts/cyberd`):
 | `priorityClassName` | `""` | Set `system-node-critical` where the cluster allows it outside `kube-system`. |
 | `hostPaths.criSocketDir` | `/run/containerd` | k3s: `/run/k3s/containerd`; CRI-O: `/var/run/crio`. |
 | `appArmorProfile` | `Unconfined` | Field on K8s ≥ 1.30, legacy annotation below. |
+| `teardown.enabled` / `purge` / `timeout` | `true` / `true` / `5m` | Pre-delete hook that cleans every node on `helm uninstall` (see Clean uninstall). |
 | `rbac.create`, `serviceAccount.*`, `resources`, `livenessProbe.*`, `extraEnv` | | |
 
 ### How `--cluster-enroll` works
@@ -145,6 +146,12 @@ Key values (`helm show values oci://ghcr.io/helixml/charts/cyberd`):
   the cluster bootstrap token.
 - The portal idempotently creates a child node asset `k8s://<cluster>/<node>` with label
   `k8s.parent_asset=<parent.id>` and mints a unique `shk_...` token per node.
+- **Gotcha — the cluster token still expires 15 minutes after it was minted.** Nodes that join
+  later (autoscaling, node replacement) get `401` and their pod crash-loops. Rotate the token on the
+  cluster asset (`POST /api/ptaas/defence/assets/{id}/shirudo/bundle` or **Rotate enroll token**),
+  then `helm upgrade cyberd oci://ghcr.io/helixml/charts/cyberd -n helix-cyber --reuse-values
+  --set-file enrollment.token=<(printf '%s' 'she_...')`. The `checksum/enroll` annotation rolls the
+  pods; already-enrolled nodes keep their host identity and ignore the new token.
 
 ### DaemonSet invariants the chart guarantees (do not override)
 - **Image**: `ghcr.io/helixml/cyberd:latest` (`alpine:3.21` + `ca-certificates` + **`nftables`**).
@@ -239,6 +246,14 @@ curl --proto '=https' --tlsv1.2 -fsSL "$CYBER_URL/cyberd-install.sh" | sudo bash
 # Kubernetes:
 helm uninstall cyberd --namespace helix-cyber
 ```
+On Kubernetes (chart ≥ 0.5.6) a `pre-delete` hook Job runs `cyberd teardown-daemonset`: it patches the
+DaemonSet to `cyberd teardown --wait --purge` on every node at once (readiness =
+`cyberd teardown --verify`) and waits up to `teardown.timeout`. Each node loses `/sys/fs/bpf/cyberd`,
+`table inet helix_cyberd`, and (with `teardown.purge`) its identity in `/etc/cyberd` and
+`/var/lib/cyberd`. The hook is best effort: on timeout it logs the remaining node count and uninstall
+continues. `--no-hooks`, `teardown.enabled=false` or chart ≤ 0.5.5 leave enforcement on the nodes —
+clean up per node with `sudo nft delete table inet helix_cyberd; sudo rm -rf /sys/fs/bpf/cyberd /etc/cyberd /var/lib/cyberd`.
+
 The installer runs `cyberd uninstall`, removes `/sys/fs/bpf/cyberd` pins (detaching eBPF
 programs) and `table inet helix_cyberd`, then removes the package or binary.
 `cyberd uninstall` stops/disables `cyberd.service` and `cyberd-watchdog.timer`, removes unit files
