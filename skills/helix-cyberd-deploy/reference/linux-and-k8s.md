@@ -137,7 +137,7 @@ Key values (`helm show values oci://ghcr.io/helixml/charts/cyberd`):
 | `priorityClassName` | `""` | Set `system-node-critical` where the cluster allows it outside `kube-system`. |
 | `hostPaths.criSocketDir` | `/run/containerd` | k3s: `/run/k3s/containerd`; CRI-O: `/var/run/crio`. |
 | `appArmorProfile` | `Unconfined` | Field on K8s ≥ 1.30, legacy annotation below. |
-| `teardown.enabled` / `purge` / `timeout` | `true` / `true` / `5m` | Pre-delete hook that cleans every node on `helm uninstall` (see Clean uninstall). |
+| `teardown.enabled` / `purge` / `timeout` | `true` / `true` / `3m` | Pre-delete hook that cleans every node on `helm uninstall` (see Clean uninstall). |
 | `rbac.create`, `serviceAccount.*`, `resources`, `livenessProbe.*`, `extraEnv` | | |
 
 ### How `--cluster-enroll` works
@@ -248,7 +248,7 @@ helm uninstall cyberd --namespace helix-cyber
 ```
 On Kubernetes (chart ≥ 0.5.6) a `pre-delete` hook Job runs `cyberd teardown-daemonset`: it patches the
 DaemonSet to `cyberd teardown --wait --purge` on every node at once (readiness =
-`cyberd teardown --verify`) and waits up to `teardown.timeout`. Each node loses `/sys/fs/bpf/cyberd`,
+`cyberd teardown --verify`) and waits up to `teardown.timeout` (keep it below `helm uninstall --timeout`, default 5m). The hook Job carries `.Values.tolerations` so it schedules on all-tainted clusters. Each node loses `/sys/fs/bpf/cyberd`,
 `table inet helix_cyberd`, and (with `teardown.purge`) its identity in `/etc/cyberd` and
 `/var/lib/cyberd`. The hook is best effort: on timeout it logs the remaining node count and uninstall
 continues. `--no-hooks`, `teardown.enabled=false` or chart ≤ 0.5.5 leave enforcement on the nodes —
