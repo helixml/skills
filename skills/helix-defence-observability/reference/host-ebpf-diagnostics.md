@@ -125,6 +125,8 @@ sudo bpftool map dump pinned /sys/fs/bpf/cyberd/maps/cyberd_flows | head -n 40
 | `cyberd_http_lpm` | `LPMTrie` (4096) | `(dst_port_be, http_prefix[46])` LPM patterns |
 | `cyberd_http_counters` | `PerCPUArray` (3) | `http_shield` allow / deny / observe |
 | `cyberd_flows` | `LRUHash` (or `Hash`, 16384) | Passive 24B `FlowKey` → 24B `FlowMetrics` |
+| `cyberd_flowev` | `RingBuf` (1 MiB) | Connection stream: one 48B event per established TCP connection (IPv4/IPv6) from `cyberd_flw_ops` |
+| `cyberd_flowev_cnt` | `PerCPUArray` (1) | Connection-stream ringbuf reserve failures (reported as `kernel_drops`) |
 
 ---
 

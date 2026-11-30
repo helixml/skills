@@ -1,6 +1,8 @@
 # Portal Metrics, Enforcement Events, Signals & Live Topology
 
 ## Contents
+- Storage: where Defence telemetry lives
+- Inbound connection sources (`GET /defence/flows`)
 - Enforcement metrics (`GET /defence/enforcement/metrics`)
 - Enforcement event log & IOC exports (`GET /defence/enforcement/events`)
 - Signals triage (`GET/POST /defence/signals`)
@@ -12,9 +14,52 @@ All endpoints below are prefixed with `$CYBER_URL/api/ptaas` and require `-H "Au
 
 ---
 
+## Storage: where Defence telemetry lives
+
+All Defence telemetry (connection flows, enforcement events, enforcement metrics, host metrics) is
+kept as Zstd Parquet objects in GCS (`PTAAS_DEFENCE_BUCKET`, falling back to the artifacts bucket),
+never on the portal's disk. Each store buffers rows in memory and writes a part object every
+`PTAAS_DEFENCE_FLUSH_INTERVAL` (2m) and at graceful shutdown; closed days are compacted into one
+`<prefix>/<org|_>/<asset>/<YYYY-MM-DD>.parquet` object; retention deletes whole days.
+
+| Store (`store` label) | Prefix | Retention |
+|---|---|---|
+| `flows` | `defence-flows/` | `PTAAS_FLOW_RECORD_RETENTION` (168h) |
+| `events` | `defence-events/` | `PTAAS_DEFENCE_METRICS_KEEP_DAYS` (90) |
+| `enforcement_metrics` | `defence-enforcement-metrics/` (+ `<day>.1h.parquet` rollups) | `PTAAS_DEFENCE_METRICS_KEEP_DAYS` (90) |
+| `host_metrics` | `defence-host-metrics/` (+ rollups) | `PTAAS_DEFENCE_METRICS_KEEP_DAYS` (90) |
+
+Prometheus (`/api/ptaas/metrics`, job `cyber-ptaas`; per API slot, reset each deploy — use
+`rate`/`increase`): `ptaas_objstore_requests_total{store,op,result}`, `ptaas_objstore_bytes_total{store,op}`,
+`ptaas_objstore_request_duration_seconds`, `ptaas_objstore_stored_bytes{store}`, `ptaas_objstore_objects{store}`,
+`ptaas_objstore_buffered_rows{store}`, `ptaas_objstore_dropped_rows_total{store}` (telemetry lost — paged),
+`ptaas_defence_flow_records_ingested_total`, `ptaas_defence_flow_batches_rejected_total{reason}`.
+
+## Inbound connection sources (`GET /defence/flows`)
+
+Every established TCP connection `cyberd` (≥ 0.6.0) sees, IPv4 and IPv6, aggregated per 60s window
+per `(direction, src, dst, dst_port)`. Unlike topology's top-N ledger, nothing is ranked away.
+
+| Param | Default | Purpose |
+|---|---|---|
+| `asset` | all | One host |
+| `direction` | all | `ingress` \| `egress` |
+| `public` | off | `1` = only globally routable source IPs |
+| `src_ip` | — | Exact source IP |
+| `since` / `until` | last 24h | RFC3339 |
+| `group` | `none` | `src` = one row per source IP (summed connections, ports, assets) |
+| `limit` | 200 | max 1000; `truncated` says when it cut |
+
+```bash
+curl -fsS "$CYBER_URL/api/ptaas/defence/flows?asset=$ASSET_ID&direction=ingress&group=src&public=1&since=$(date -u -d '-7 days' +%FT%TZ)" \
+  -H "Authorization: $CYBER_TOKEN" | jq '.items[:20]'
+```
+
+The same is the MCP tool `defence_flows` and the "Inbound sources" tab on a Defence host.
+
 ## Enforcement metrics (`GET /defence/enforcement/metrics`)
 
-Backed by `defmetrics.Store` (daily JSONL compacted hourly at `:07` into zstd Parquet + 1h rollups,
+Backed by `defmetrics.Store` on GCS (see Storage above: parts, daily compaction + 1h rollups,
 retained `PTAAS_DEFENCE_METRICS_KEEP_DAYS`, default 90 days).
 
 ### Query parameters
@@ -44,7 +89,7 @@ curl -fsS "$CYBER_URL/api/ptaas/defence/enforcement/metrics?policy=$POLICY_ID&ra
 
 ## Enforcement event log & IOC exports (`GET /defence/enforcement/events`)
 
-Backed by `defevents.Store` (daily append-only JSONL compacted to zstd Parquet), merged &
+Backed by `defevents.Store` (Parquet objects on GCS, see Storage above), merged &
 deduplicated with PocketBase `defence_signals`, and enriched with GeoIP/ASN/Tor/threat-intel badges
 (`External`, `Fleet`, `Private LAN`, `Cloud IMDS`, `Scanner`, `Tor exit`, `Malicious`, `Botnet`,
 `Cloud VPS`, `VPN`, `Proxy`, `CDN`).
@@ -107,7 +152,7 @@ Kubernetes clusters into a unified service graph with shield posture overlays (`
 ### Query parameters
 | Param | Default | Purpose |
 |---|---|---|
-| `window` | `1h` | `15m` \| `1h` \| `6h` \| `24h` |
+| `window` | `1h` | `15m` \| `1h` \| `6h` \| `24h` \| `7d` |
 | `asset_id` (or `asset`) | all | Scope to one host or Kubernetes cluster |
 | `namespace` | all | Filter to one Kubernetes namespace |
 | `include_system` | `true` | Include `kube-system` / system namespaces |
@@ -116,7 +161,7 @@ Kubernetes clusters into a unified service graph with shield posture overlays (`
 ### Key stitching invariants
 - **Org-scoped network directory**: isolates RFC1918/Tailnet IPs by org and separates dedicated
   Docker/K8s pod IPs from host node NIC IPs so `hostNetwork: true` pods cannot hijack host flows.
-- **24h rolling flow ledger**: up to 200 entries per host (`asset.shirudo_state["flow_ledger"]`);
+- **Rolling flow ledger**: `PTAAS_FLOW_LEDGER_RETENTION` (24h) / `PTAAS_FLOW_LEDGER_MAX_ENTRIES` (200) per host (`asset.shirudo_state["flow_ledger"]`, a top-N view — use `/defence/flows` for every source);
   synthesizes blocked/simulated edges from recent `defence_signals` even if a connection never completed.
 - **Canvas layouts**: saved per `(org, scope_key)` via `GET/PUT/DELETE /api/ptaas/defence/topology/layout`.
 
@@ -157,5 +202,11 @@ curl -fsS "$CYBER_URL/api/ptaas/defence/assets/$ASSET_ID/metrics?range=24h" \
   - `available_features`, `confirm_policy_seq` / `rolled_back_seq` / `rollback_reason`
   - `service_map` (capped at 64 local IPs, 128 services, 180 flows, 128 K8s services; trimmed automatically to fit below 512 KiB)
   - `node_labels`
+- **Connection stream (`cyberd` ≥ 0.6.0)**: separate from the heartbeat. `cyberd_flw_ops` emits one
+  ringbuf event (`cyberd_flowev`) per established TCP connection; `cyberd` aggregates per
+  `CYBERD_FLOW_EXPORT_INTERVAL` (60s) and posts zstd JSON to `POST /api/ptaas/defence/shirudo/v1/flows`
+  with headers `X-Cyberd-Node`, `X-Cyberd-Timestamp`, `X-Cyberd-Batch`, `X-Cyberd-Signature` (Ed25519
+  over `cyberd-flows/1|asset|node|batch|ts|sha256(body)`). Retries keep the batch id (duplicate = no-op);
+  rejections are counted in `ptaas_defence_flow_batches_rejected_total{reason}`.
 - **`full_shirudo`**: posts OTLP HTTP/JSON (`shirudo.keepalive/1` + `kernel-obs`) to
   `POST /api/ptaas/defence/shirudo/v1/logs` with offline TPM 2.0 quote verification.
