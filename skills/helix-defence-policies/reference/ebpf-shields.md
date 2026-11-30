@@ -119,6 +119,44 @@ more named workloads on a host or Kubernetes cluster.
 
 ---
 
+### Sandbox egress (`egress_restrict`, `egress_allow`, `egress_deny`) — cyberd ≥ 0.7.0
+
+> cyberd ≤ 0.6.0 did **not** enforce sandbox egress: a restrict sandbox blocked nothing and its
+> `egress_deny` entries leaked host-wide. Upgrade hosts to ≥ 0.7.0 before relying on it.
+
+- Each sandbox with egress rules gets its own `sandbox_net` instance at each of its cgroups
+  (covering descendants): `connect4`, `connect6` (native and `::ffff:` mapped), and `sendmsg4` /
+  `sendmsg6` for unconnected UDP. Processes outside the sandbox are never affected; sandbox
+  entries never become host-wide firewall rules.
+- Targets: `unit` resolves to its real systemd ControlGroup (any slice); `cgroup` must be a leaf
+  service/scope; `k8s_*` selectors resolve to pod cgroups. A sandbox is refused (status note) if it
+  has no selector, or resolves to `/`, cyberd's own cgroup or an ancestor, a slice, or a cgroup
+  containing other units.
+- `egress_restrict: true` is **default-deny**: a new connect/sendmsg is denied unless the
+  destination matches `egress_allow`. Loopback (127/8, `::1`, `::ffff:127/104`) is always allowed.
+  An empty allowlist also blocks non-loopback DNS — allow the resolver or rely on a local stub.
+  Longest prefix wins; deny wins a tie. Without restrict, only `egress_deny` blocks.
+- `mode: enforce` returns EPERM and, after the dead-man confirms, aborts established outbound TCP
+  and connected-UDP sockets of the sandbox whose peer is no longer allowed (attributed by kernel
+  socket cgroup id, Linux ≥ 5.7; only ephemeral-local-port sockets not owned by a listener — inbound
+  sessions are kept and counted as `cleanup.preserved_inbound`). Loopback, the portal and the k8s
+  apiserver are never touched. `mode: observe` only reports (`egress_observed`); switching modes
+  needs no reload.
+- Service restarts recreate the cgroup and drop kernel links: cyberd reports `degraded`
+  immediately and re-attaches within ~10 s (and before every heartbeat). A stopped service shows
+  `not_running`.
+- Status: heartbeat `extensions.sandboxes` carries one summary per sandbox — `state`
+  (`enforced` only when every hook is live on every existing cgroup; else `degraded`, which blocks
+  rollout verification, `not_running`, or `failed`), `mode`, `default_deny`, rule counts, counters,
+  per-cgroup `coverage`, `limitations`, `cleanup`. The portal stores it as
+  `shirudo_state.sandboxes`.
+- Upgrades: when a cyberd upgrade changes how policy is enforced, the committed bundle is replayed
+  once under the dead-man even with an unchanged sequence/digest.
+- Limitations (reported, not enforced): raw/packet sockets, unprivileged ICMP ping sockets, SCTP,
+  sockets inherited/passed from outside the sandbox, and sockets created before a process was moved
+  into it. When cleanup is unavailable (kernel < 5.7 without host PIDs) established connections are
+  not re-judged.
+
 ## `watch` policies (kernel file-open & IP observation)
 
 `kind: "watch"` (compiled wire kind `shirudo.watch`, base package `kernel-obs`) is **always
