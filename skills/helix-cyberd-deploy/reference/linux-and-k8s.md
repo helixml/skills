@@ -203,7 +203,8 @@ kubectl auth can-i list pods --as=system:serviceaccount:helix-cyber:cyberd
 **Override env vars**: `CYBERD_CONFIG_DIR`, `CYBERD_STATE_DIR`, `CYBERD_RUN_DIR`, `CYBERD_UNIT_DIR`,
 `CYBERD_BIN`, `CYBERD_TRAPS_PATH`, `CYBERD_BPF_PIN_ROOT`, `CYBERD_CGROUP_ROOT`,
 `CYBERD_DEFAULT_CGROUP`, `CYBERD_TC_IFACE`, `CYBERD_PLANT_ROOTS`, `CYBERD_PORTAL_URL`,
-`CYBERD_CLUSTER_NAME` / `CLUSTER_NAME`, `NODE_NAME`.
+`CYBERD_CLUSTER_NAME` / `CLUSTER_NAME`, `NODE_NAME`, `CYBERD_FLOW_EXPORT_INTERVAL` (connection-stream
+window, `10s`..`10m`, default `60s`; ≥ 0.6.0).
 
 ---
 

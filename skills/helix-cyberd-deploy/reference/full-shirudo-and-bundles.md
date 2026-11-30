@@ -116,8 +116,15 @@ Declared centrally in `ptaas/cfg/config.go`:
 |---|---|---|
 | `PTAAS_CYBERD_RELEASE_DIR` | `/app/releases` | Directory holding `cyberd-linux-amd64` & `cyberd-linux-arm64` served by `/defence/cyberd/v1/releases/{arch}` |
 | `PTAAS_CREDENTIAL_KEY` | *(required)* | 32-byte base64 AES-256-GCM key sealing asset creds, signing keys & canaries (**never rotate casually — orphans sealed secrets**) |
-| `PTAAS_DEFENCE_METRICS_DIR` | `<pb_data>/defence_metrics` | zstd Parquet storage for enforcement & host resource metrics |
-| `PTAAS_DEFENCE_METRICS_KEEP_DAYS` | `90` | Parquet retention days |
+| `PTAAS_DEFENCE_BUCKET` | artifacts bucket | GCS bucket holding all Defence telemetry as Parquet (flows, events, enforcement & host metrics); nothing on local disk |
+| `PTAAS_DEFENCE_SA_KEY` / `PTAAS_DEFENCE_SA_KEY_FILE` | artifacts key | Service-account key with `storage.objectAdmin` on that bucket |
+| `PTAAS_DEFENCE_FLUSH_INTERVAL` | `2m` | How often buffered telemetry is written to GCS (also at shutdown) |
+| `PTAAS_DEFENCE_READ_CACHE_MB` | `256` | In-memory cache of decoded Parquet objects for reads |
+| `PTAAS_DEFENCE_STORAGE_STATS_INTERVAL` | `1h` | Refresh of `ptaas_objstore_stored_bytes` / `_objects` |
+| `PTAAS_DEFENCE_METRICS_KEEP_DAYS` | `90` | Enforcement & host metrics retention days |
+| `PTAAS_FLOW_RECORD_RETENTION` | `168h` | Connection-stream records retention (1h..8760h) |
+| `PTAAS_FLOW_RECORD_MAX_PER_BATCH` | `50000` | Records one `cyberd` flow batch may carry |
+| `PTAAS_DEFENCE_METRICS_DIR` | unset | Legacy on-disk location; only read once to import old files into GCS |
 | `PTAAS_DEFENCE_INSPECT_CRON` | `*/5 * * * *` | Scheduled host/cloud posture inspections (`"off"` disables) |
 | `PTAAS_DEFENCE_METRICS_CRON` | `*/5 * * * *` | 5-min read-only SSH host resource sampling (`"off"` disables) |
 | `PTAAS_DEFENCE_GITHUB_CRON` | `*/5 * * * *` | GitHub org CI workflow polling (`"off"` disables) |
