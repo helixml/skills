@@ -98,6 +98,8 @@ The policy compiler enforces three anti-lockout invariants before any bundle is 
    - If TCP/22 is omitted completely, you must set `"allow_no_ssh": true` (top-level or inside `inbound`).
 3. **Runtime SSH port detection**: on the host, `cyberd` scans `/proc/net/tcp{,6}` for `LISTEN` sockets owned by `sshd*` and automatically protects those ports in `ff_input`, `ff_output` (established replies), `cyberd_mgmt_ports`, `SOCK_DESTROY`, and the 90s dead-man's switch self-check (`127.0.0.1:<sshPort>`).
 
+> **Gotcha — `inbound` rules are host-level only.** `inbound.deny` / `inbound.default` render in the host `ff_input` (input hook). Kubernetes pods and containers listening on their **own IP** receive traffic via forward (or output from host-network processes such as a hostNetwork ingress controller), so a port deny never reaches them — but it **does** drop any host-network listener on the same port number (e.g. a hostNetwork `ingress-nginx :80`). To block a pod's HTTP port, use a k8s-scoped HTTP shield with `http_ports: [<port>]` and `http_deny_paths: ["/"]` (see [ebpf-shields.md](ebpf-shields.md)). There is no per-pod inbound block for non-HTTP ports yet.
+
 ---
 
 ## Workload-scoped outbound rules
