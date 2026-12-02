@@ -1,7 +1,7 @@
 # eBPF Shields (`shield`), Workloads (`sandbox`), and Watches (`watch`)
 
 ## Contents
-- `shield` policies (HTTP API, Sysctl, BPF-LSM, Custom `.bpf.c`)
+- `shield` policies (HTTP API, Rate limit, Sysctl, BPF-LSM, Custom `.bpf.c`)
 - `sandbox` policies (per-service & per-pod confinement)
 - `watch` policies (kernel file-open & IP observation)
 - Kernel version & capability matrix (and exact fallbacks)
@@ -9,7 +9,7 @@
 
 ---
 
-## `shield` policies (HTTP API, Sysctl, BPF-LSM, Custom `.bpf.c`)
+## `shield` policies (HTTP API, Rate limit, Sysctl, BPF-LSM, Custom `.bpf.c`)
 
 `kind: "shield"` (compiled wire kind `shirudo.shield`) configures typed kernel eBPF enforcement
 modules on `cyberd` (`partial_ebpf`) and Full Shirudo nodes.
@@ -28,6 +28,15 @@ modules on `cyberd` (`partial_ebpf`) and Full Shirudo nodes.
   "required_btf_types": [],
   "http_ports": [8000, 8080],
   "http_deny_paths": ["/admin", "POST /internal/eval"],
+  "rate_limit": {
+    "count": "requests",
+    "paths": ["POST /login", "/api/"],
+    "requests_per_period": 100,
+    "period": 60,
+    "mitigation_timeout": 600,
+    "ipv4_prefix": 32,
+    "ipv6_prefix": 64
+  },
   "block_sysctl_writes": false,
   "block_raw_sockets": false,
   "block_socket_families": [],
@@ -44,7 +53,7 @@ modules on `cyberd` (`partial_ebpf`) and Full Shirudo nodes.
 ### Supported `hook` values on stock Linux (`stock_ebpf` / `auto`)
 | `hook` | Kernel program | Key fields | Needs `lsm=bpf`? |
 |---|---|---|---|
-| `cgroup_skb/ingress` | `cyberd_http_in` | `http_ports`, `http_deny_paths` | No (Linux >= 5.8) |
+| `cgroup_skb/ingress` | `cyberd_http_in` | `http_ports`, `http_deny_paths` and/or `rate_limit` | No (Linux >= 5.8) |
 | `cgroup/sysctl` | `cyberd_sysctl` | `block_sysctl_writes: true` | No (5.15+ supported) |
 | `lsm/socket_create` | `cyberd_lsm_sock` | `block_raw_sockets`, `block_socket_families` (`0..46`) | **Yes** |
 | `lsm/bprm_check_security` | `cyberd_lsm_exec` | `denied_exec_paths` | **Yes** + BTF |
@@ -60,6 +69,25 @@ modules on `cyberd` (`partial_ebpf`) and Full Shirudo nodes.
   - Use a k8s-scoped (`k8s_namespace`) bare-`"/"` shield to block a pod's HTTP port: host firewall `inbound.deny` rules hook the host input chain and never reach pod/container listeners on their own IP (that traffic is forwarded), while they do drop any host-network listener sharing the port number. Non-HTTP traffic (e.g. TLS) on the port still passes.
   - LPM trie wire key budget is **<= 44 bytes** (keep method + path concise).
   - Works on loopback, Docker bridges, and host NICs (behind TLS termination). Captures up to 384B of HTTP headers for forensics while automatically stripping `Authorization`, `Cookie`, API keys, and secret query parameters.
+- **`rate_limit`** (built-in per-source rate limiter; `hook` defaults to `cgroup_skb/ingress` and `http_deny_paths` may then be empty). Names follow Cloudflare rate limiting rules. Pick **what to count** first:
+
+  | `count` | Counts | Limit field | Needs | Use for |
+  |---|---|---|---|---|
+  | `requests` (default) | plain-HTTP request lines matching `paths` | `requests_per_period` | — (wildcard port allowed) | API / login hammering |
+  | `responses` | responses with a status in `response_statuses` (1..8, e.g. `[401,403]`) answering a request matching `paths` | `requests_per_period` | `http_ports` | brute force: successful logins never count |
+  | `connections` | new TCP connections (bare SYN) | `requests_per_period` | `http_ports` | TLS ports (kernel can't read paths) |
+  | `concurrent` | open TCP connections held at once | `max_concurrent` (no `period`) | `http_ports` | slow-loris, connection hogging |
+  | `bytes` | inbound bytes | `bytes_per_period` (1..4e9) | `http_ports` | upload floods |
+
+  - `period` `1..86400` s. `algorithm`: `sliding` (default; Cloudflare-style estimate, no edge bursts), `fixed` (resets each period), `token_bucket` (steady refill of limit/period, `burst` = bucket size, default = the limit).
+  - `second_limit` `{requests_per_period|bytes_per_period, period}`: an extra, longer limit (e.g. 1000/hour), counted in fixed windows; its period and limit must exceed the first.
+  - `mitigation_timeout` `0..86400` s: `0` throttles (drops only the excess in the window; for `concurrent`, refuses connections over the cap), `>0` blocks the client. `escalate: {max_timeout}` (≤ 604800) doubles the block per repeat offence up to `max_timeout`; strikes are forgotten after `max_timeout` without an offence.
+  - `ipv4_prefix` (0 or 8..32, default 32) / `ipv6_prefix` (0 or 16..128, default 64) group clients; `0` = everyone shares one bucket (a cap on the whole port, per IP family).
+  - `exempt`: ≤64 IPs/CIDRs never counted (health checks, office, tailnet `100.64.0.0/10` + `fd7a:115c:a1e0::/48`).
+  - `promote` `{min_triggers, min_hosts, within, deny_for}` (portal only): when a client trips the limit that often across that many hosts, the portal **proposes** (Action ledger, needs approval) a fleet-wide firewall deny. Never auto-applied.
+  - `tests` (portal only, ≤20): `{name, src, request?, status?, port?, rate?|concurrent?, expect: "limited"|"allowed"}` — evaluated at save; a failing test rejects the policy and the editor shows pass/fail live.
+  - **Gotchas:** the kernel sees the TCP peer, so behind a proxy/LB all clients look like the proxy — limit the client-facing port. Port `22` and `cyberd_mgmt_ports` are never counted; requests denied by `http_deny_paths` are not counted. `responses` and `concurrent` attach two extra programs (`cyberd_http_out` cgroup_skb/egress, `cyberd_rl_ops` sock_ops); a kernel that rejects them reports it in status and keeps the other limits. 65,536 tracked clients per host (LRU).
+  - Telemetry: one `rate_limited` / `rate_limit_observed` event per client per period (detail names the block and repeat offence), per-packet totals in the counters of the same names, and per-shield peak percentiles + top clients in heartbeat `rate_limits` — the editor turns them into a suggested limit.
 - **`block_socket_families`**: integer Linux address families `0..46` (e.g., `10` = `AF_INET6`, `17` = `AF_PACKET`). Kernel sockets (`kern != 0`) are always allowed.
 - **`ebpf_source`** (inline C source) & **`target: "full_shirudo"`**:
   - **Requires a verified Full Shirudo node** (rejected on `partial_ebpf`).
@@ -225,6 +253,48 @@ promoting `shield` or `sandbox` policies to `enforce`:
     "k8s_pod_labels": { "app": "sglang" }
   }
 }
+```
+
+### 1b. Per-IP rate limit (login brute force + TLS connection floods)
+Draft in `observe` first, read the `rate_limit_observed` events, then promote:
+```json
+[
+  {
+    "kind": "shield",
+    "name": "login-rate-limit",
+    "spec": {
+      "shield_id": "login-rate-limit",
+      "package": "web",
+      "mode": "observe",
+      "http_ports": [8080],
+      "rate_limit": {
+        "count": "responses",
+        "paths": ["POST /login", "POST /api/auth/"],
+        "response_statuses": [401, 403],
+        "requests_per_period": 10,
+        "period": 60,
+        "mitigation_timeout": 600,
+        "escalate": { "max_timeout": 86400 },
+        "exempt": ["100.64.0.0/10"],
+        "tests": [
+          { "name": "attacker", "src": "203.0.113.5", "request": "POST /login", "status": 401, "rate": 30, "expect": "limited" },
+          { "name": "tailnet", "src": "100.100.1.2", "request": "POST /login", "status": 401, "rate": 30, "expect": "allowed" }
+        ]
+      }
+    }
+  },
+  {
+    "kind": "shield",
+    "name": "tls-connection-rate",
+    "spec": {
+      "shield_id": "tls-connection-rate",
+      "package": "web",
+      "mode": "observe",
+      "http_ports": [443],
+      "rate_limit": { "count": "connections", "requests_per_period": 200, "period": 10 }
+    }
+  }
+]
 ```
 
 ### 2. Zero-reboot Sysctl Write Guard (works on Linux 5.15 LTS+)

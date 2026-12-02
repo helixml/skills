@@ -102,7 +102,7 @@ deduplicated with PocketBase `defence_signals`, and enriched with GeoIP/ASN/Tor/
 | `policy` | Filter by policy ID (shows "What would be affected" in observe mode) |
 | `action` | e.g., `blocked`, `simulated`, `observed` |
 | `direction` | `inbound` \| `outbound` \| `host` |
-| `category` | Event category (e.g., `egress_denied`, `http_denied`, `inbound_denied`, `egress_observed`) |
+| `category` | Event category (e.g., `egress_denied`, `http_denied`, `rate_limited`, `inbound_denied`, `egress_observed`, `rate_limit_observed`) |
 | `module` | Module / shield / sandbox ID |
 | `src` / `dst` | Source or destination IP/CIDR |
 | `q` | Free-text forensic search (paths, comms, IPs, ports) |
