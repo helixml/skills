@@ -163,7 +163,8 @@ Key values (`helm show values oci://ghcr.io/helixml/charts/cyberd`):
 - **SecurityContext**:
   - `privileged: false`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `appArmorProfile: {type: Unconfined}`
   - `capabilities: {drop: ["ALL"], add: ["BPF", "PERFMON", "NET_ADMIN", "SYS_ADMIN", "SYS_RESOURCE", "DAC_READ_SEARCH", "SYS_PTRACE"]}`
-- **Resources**: requests `25m` CPU / `48Mi` RAM; limits `200m` CPU / `192Mi` RAM.
+- **Resources**: requests `25m` CPU / `48Mi` RAM; limits `200m` CPU / `192Mi` RAM. The exec liveness probe (`cyberd status`, ~20-30MB) runs inside the same memory cgroup, so leave headroom above the daemon's RSS.
+- **`GOMAXPROCS` from `limits.cpu`** (chart ≥ 0.7.4, only when a CPU limit is set): the host cgroup2 root mounted at `/sys/fs/cgroup` hides the pod's `cpu.max` from Go, so without it `GOMAXPROCS` = node core count. Hand-written manifests must set it too (`resourceFieldRef: {resource: limits.cpu, divisor: "1"}`).
 - **11 required volume mounts**:
   - `/var/run/secrets/cyberd` (Secret `cyberd-enroll`, `ro`)
   - `/var/lib/cyberd`, `/etc/cyberd`, `/run/cyberd` (`hostPath` `DirectoryOrCreate`, `rw`)
@@ -204,7 +205,8 @@ kubectl auth can-i list pods --as=system:serviceaccount:helix-cyber:cyberd
 `CYBERD_BIN`, `CYBERD_TRAPS_PATH`, `CYBERD_BPF_PIN_ROOT`, `CYBERD_CGROUP_ROOT`,
 `CYBERD_DEFAULT_CGROUP`, `CYBERD_TC_IFACE`, `CYBERD_PLANT_ROOTS`, `CYBERD_PORTAL_URL`,
 `CYBERD_CLUSTER_NAME` / `CLUSTER_NAME`, `NODE_NAME`, `CYBERD_FLOW_EXPORT_INTERVAL` (connection-stream
-window, `10s`..`10m`, default `60s`; ≥ 0.6.0).
+window, `10s`..`10m`, default `60s`; ≥ 0.6.0), `CYBERD_PPROF_SOCKET` / `run --pprof-socket` (≥ 0.7.3, off by
+default: Go pprof on a `0600` unix socket, never TCP, `cmdline` not served).
 
 ---
 

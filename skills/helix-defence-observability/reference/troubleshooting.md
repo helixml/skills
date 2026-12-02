@@ -13,6 +13,7 @@
 - Safe delete returns 409 (`verifying` or active traps)
 - Policy rejected for wrong node platform (`firewall` on Full Shirudo / `ebpf_source` on Partial eBPF)
 - Offline host still shows stale policy after delete or rollback
+- `cyberd` pod OOM-killed or memory grows with node core count
 
 ---
 
@@ -137,3 +138,17 @@
 
 - **Cause**: The host missed the push while offline (`convergence: "on_reconnect"`).
 - **Fix**: No manual intervention required. As soon as `cyberd` reconnects and polls `GET /defence/shirudo/v1/policy`, the portal automatically prunes any deleted/disabled policy from `applied_policies` and mints a higher `policy_seq` bundle that cleanly removes the old rules.
+
+---
+
+## `cyberd` pod OOM-killed or memory grows with node core count
+
+- **Cause (fixed in 0.7.4)**: before 0.7.4, flow export's zstd encoder allocated one ~1.3MB encoder per `GOMAXPROCS`, and in a DaemonSet `GOMAXPROCS` is the node's core count (the host cgroup2 mount at `/sys/fs/cgroup` hides the pod's `cpu.max`). A 48-core node held ~63MB of idle encoders, ~140MB RSS; on 0.7.4 the same node runs at ~34MB RSS. Kills cluster on the minute the exec liveness probe runs, because the probe's ~25MB is charged to the same cgroup.
+- **Check**: OOM timing and RSS, then a heap profile (needs `CYBERD_PPROF_SOCKET`, ≥ 0.7.3):
+  ```bash
+  journalctl -k | grep 'Killed process.*cyberd'           # on the node
+  ps -o rss= -p "$(pgrep -f 'cyberd run')"
+  sudo curl --unix-socket /run/cyberd/pprof.sock http://cyberd/debug/pprof/heap > heap.pb.gz
+  go tool pprof -top heap.pb.gz
+  ```
+- **Fix**: run ≥ 0.7.4 and set `GOMAXPROCS` from `limits.cpu` (the chart does it; hand-written manifests must add it). Keep liveness `timeoutSeconds` ≥ 10: the 1s default times out under CPU throttling and restarts the pod.
