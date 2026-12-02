@@ -56,7 +56,8 @@ modules on `cyberd` (`partial_ebpf`) and Full Shirudo nodes.
 - **`fixes`** (optional): regex `^CVE-\d{4}-\d{4,}$`.
 - **`http_ports`**: `1..65535`, max **32** ports. **Port `22` is explicitly forbidden** (hardcoded SSH protection).
 - **`http_deny_paths`**: `1..64` printable ASCII entries formatted as `"/<path>"` or `"<METHOD> /<path>"`.
-  - Minimum path length is 2 (bare `"/"` is **forbidden**).
+  - Minimum path length is 2, except bare `"/"` (or `"<METHOD> /"`), which is accepted **only when `http_ports` is non-empty**: it drops every HTTP request on those ports (a whole-port HTTP block). Without `http_ports` it is rejected (it would block HTTP on every port).
+  - Use a k8s-scoped (`k8s_namespace`) bare-`"/"` shield to block a pod's HTTP port: host firewall `inbound.deny` rules hook the host input chain and never reach pod/container listeners on their own IP (that traffic is forwarded), while they do drop any host-network listener sharing the port number. Non-HTTP traffic (e.g. TLS) on the port still passes.
   - LPM trie wire key budget is **<= 44 bytes** (keep method + path concise).
   - Works on loopback, Docker bridges, and host NICs (behind TLS termination). Captures up to 384B of HTTP headers for forensics while automatically stripping `Authorization`, `Cookie`, API keys, and secret query parameters.
 - **`block_socket_families`**: integer Linux address families `0..46` (e.g., `10` = `AF_INET6`, `17` = `AF_PACKET`). Kernel sockets (`kern != 0`) are always allowed.
