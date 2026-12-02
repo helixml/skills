@@ -5,6 +5,7 @@
 - `firewall` apply fails with missing `nft` in Kubernetes
 - `bpffs` mount error on startup
 - LSM sandbox degrades to systemd drop-in or `shield` LSM enforce fails
+- Hooks read `degraded` after the protected service restarted
 - Kubernetes pod names missing or daemon self-events not filtered
 - `cyberd_sysctl` events show `pid=0` and empty `comm` on Linux 5.15 LTS
 - Bundle skipped due to node selector mismatch
@@ -60,6 +61,23 @@
   ls -l /sys/kernel/btf/vmlinux       # must exist for lsm_exec / lsm_open
   ```
 - **Fix**: Either use non-LSM hooks (`firewall`, `cgroup_skb/ingress` HTTP shield, `cgroup/sysctl`), or enable `lsm=...,bpf` in the host kernel boot parameters and reboot.
+
+---
+
+## Hooks read `degraded` after the protected service restarted
+
+- **Cause**: Restarting a systemd unit or pod removes and recreates its cgroup, and the kernel drops every eBPF link on the old one. Until `cyberd` re-attaches, the unit is **unconfined** and its hooks read `degraded` ("link no longer attached (cgroup removed or recreated)"). `cyberd` re-attaches from its sandbox reconcile loop every 10 seconds. A planted or persisted payload that runs at startup can act inside that window.
+  - **`cyberd` 0.7.4 and earlier**: only `sandbox` egress hooks were re-attached. A `shield` on `cgroup_skb/ingress` (HTTP request-path shield) stayed bound to the dead cgroup and still read `active` / `enforce` while the guarded request went through (helixml/cyber#692).
+- **Check**:
+  ```bash
+  cyberd version        # >= 0.7.5 re-attaches every cgroup hook and reports dead links as degraded
+  cyberd status         # the "counters" line carries http_blocked / http_observed
+  # The per-hook state (active / observing / degraded) is the heartbeat's active_hooks list,
+  # shown in the portal's hook view for the asset.
+  # Prove enforcement, do not trust the label: send the request the shield denies and
+  # confirm it gets no response and http_blocked in `cyberd status` increments.
+  ```
+- **Fix**: Wait one reconcile interval (10 s) and re-check. On `cyberd` 0.7.4 or earlier, upgrade; until then re-apply the policy after every restart of the unit it protects (an empty bundle followed by the policy re-binds the new cgroup). A hook that stays `degraded` while the cgroup exists means the re-attach is failing; read the `cyberd` log for `re-attach` errors, because the dead hook is kept and retried rather than dropped.
 
 ---
 
