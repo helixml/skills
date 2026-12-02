@@ -26,7 +26,7 @@ The same system uses a few names across UI, DB, and wire formats — do not conf
 |---|---|---|---|
 | `firewall` | Inbound/outbound port + CIDR allow/deny/watch (Security Groups), optional workload-scoped outbound | `observe` \| `enforce` | `partial_ebpf` (`cyberd`) **only** |
 | `sandbox` | Per-service / per-pod egress, exec, and write confinement | `observe` \| `enforce` | `partial_ebpf` & `full_shirudo` |
-| `shield` | Typed kernel eBPF modules: HTTP API path shield, sysctl guard, BPF-LSM (socket/exec/open), custom `.bpf.c` | `observe` \| `enforce` | Typed shields on both; custom `.bpf.c` on `full_shirudo` only |
+| `shield` | Typed kernel eBPF modules: HTTP API path shield, per-IP rate limit (`rate_limit`), sysctl guard, BPF-LSM (socket/exec/open), custom `.bpf.c` | `observe` \| `enforce` | Typed shields on both; custom `.bpf.c` on `full_shirudo` only |
 | `watch` | Kernel file-open watches (`host_files`/`files`) and watched IPs (`ips`) | **Always observe-only** | `partial_ebpf` & `full_shirudo` |
 
 Non-host guardrail kinds (`github.actions_policy`, `gcp.firewall_guardrail`, `aws.sg_guardrail`,
