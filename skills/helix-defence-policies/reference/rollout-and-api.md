@@ -190,6 +190,27 @@ Invoke via JSON-RPC 2.0 `tools/call` against `POST $CYBER_URL/mcp` with `Authori
 | `defence_action_approve` | `action_id*` | Approve & apply pending action |
 | `defence_action_rollback` | `action_id*`, `reason` | Execute stored rollback plan immediately |
 
+### Response-engine tools (automated, observe-only)
+| Tool | Required args (`*`) & key optional args | Behavior |
+|---|---|---|
+| `defence_response_rules_list` | — | The org's response rules (conditions, tunable detection params, TTL, budget), the engine switch state, and the managed `response_watch` policy's watched sources with expiry. Read-only |
+| `defence_response_rule_create` | `name*`, `kinds*`, `sources`, `min_severity`, `min_hits`, `ttl_minutes`, `max_ips`, `lookback_minutes`, `enabled`, `notes`, `params` | Create a rule: on match the engine adds the source IP to the managed Response watch policy (observe-only) for `ttl_minutes`. Slice one action: `watch_source_ip`. The engine switch (default off, operator-only) still gates firing |
+| `defence_response_rule_update` | `rule_id*`, (same optional fields as create) | Update conditions/budgets/enabled; existing fires keep their original expiry |
+| `defence_response_rule_delete` | `rule_id*` | Delete rule; its fire-ledger rows cascade and the next pass drops its watched IPs |
+
+**Response-engine doctrine.** The engine automates the *observe* rung of the response ladder only:
+matching a detection signal (correlated attack pattern from enforcement events, or a canary trip) adds
+the source IP to the org's managed `response_watch` watch policy — observe-only, delivered through the
+normal safe rollout. Every entry carries a TTL (`ttl_minutes`, 15m–30d) and expires on its own, even
+with the engine off. Budgets are hard: per-rule `max_ips` (1–256), an org-wide 256-IP cap, and a
+per-tick fire cap; refused matches land in the append-only fire ledger as honest skips
+(`skipped_budget`, `skipped_private_ip`, …), never silently. The engine switch
+(`defence_settings` key `defence_response_engine`, `PUT /api/ptaas/defence/response/engine`,
+operators only) defaults **off** — rules never fire until an operator turns it on. Private, loopback
+and metadata sources are never watched; `imds_access` correlations carry no external source and never
+match. Anything that touches traffic (shape, clamp, deny, divert) is out of scope for this engine by
+design — counter-offence is not a feature.
+
 ### Asset, onboarding, rules & exceptions tools
 | Tool | Required args (`*`) & key optional args | Behavior |
 |---|---|---|

@@ -40,6 +40,7 @@ read-only — see [reference/rollout-and-api.md](reference/rollout-and-api.md).
 | Write network protection / Security Group (`firewall`) rules, SSH guards, default-drop DNS, or workload egress rules | [reference/network-firewall.md](reference/network-firewall.md) |
 | Write eBPF `shield`, `sandbox`, or `watch` policies, or check kernel version / `lsm=bpf` requirements | [reference/ebpf-shields.md](reference/ebpf-shields.md) |
 | Authenticate, run the create → preview → rollout → promote → rollback → delete loop via REST API or MCP | [reference/rollout-and-api.md](reference/rollout-and-api.md) |
+| Configure the automated response engine (detection signals → TTL-bounded observe-only watch) | [reference/rollout-and-api.md](reference/rollout-and-api.md#response-engine-tools-automated-observe-only) |
 | Install or enroll `cyberd` / K8s DaemonSet / Full Shirudo nodes first | [helix-cyberd-deploy](../helix-cyberd-deploy/SKILL.md) |
 | Inspect simulated/blocked metrics, event logs, topology, or host `bpftool`/`nft` state | [helix-defence-observability](../helix-defence-observability/SKILL.md) |
 
