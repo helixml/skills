@@ -45,9 +45,13 @@ per `(direction, src, dst, dst_port)`. Unlike topology's top-N ledger, nothing i
 | `asset` | all | One host |
 | `direction` | all | `ingress` \| `egress` |
 | `public` | off | `1` = only globally routable source IPs |
-| `src_ip` | — | Exact source IP |
+| `src_ip` / `dst_ip` / `ip` | — | Exact source, destination, or either-side IP |
+| `src_cidr` / `dst_cidr` / `cidr` | — | CIDR prefix on source, destination, or either side (e.g. `203.0.113.0/24`) |
+| `ips` | — | Multi-IP IOC sweep (comma-separated in REST, JSON array in MCP `defence_flows`; max 100) |
+| `service` / `service_id` / `service_contains` | — | Exact service name/ID or case-insensitive substring match |
+| `dst_port` (or `port`) / `dst_ports` | — | Exact destination port or comma-separated / array port list (`1..65535`) |
 | `since` / `until` | last 24h | RFC3339 |
-| `group` | `none` | `src` = one row per source IP (summed connections, ports, assets) |
+| `group` | `none` | `none` \| `src` \| `dst` \| `port` \| `service` \| `pair` \| `bucket` |
 | `limit` | 200 | max 1000; `truncated` says when it cut |
 
 ```bash
@@ -89,10 +93,12 @@ curl -fsS "$CYBER_URL/api/ptaas/defence/enforcement/metrics?policy=$POLICY_ID&ra
 
 ## Enforcement event log & IOC exports (`GET /defence/enforcement/events`)
 
-Backed by `defevents.Store` (Parquet objects on GCS, see Storage above), merged &
+Backed by `defevents.Store` (Parquet objects on GCS with per-row-group split-block Bloom filters on
+`src`, `dst`, `http_host`, `comm`, `module`, `category`, `service`, `pod`, `workload`), merged &
 deduplicated with PocketBase `defence_signals`, and enriched with GeoIP/ASN/Tor/threat-intel badges
 (`External`, `Fleet`, `Private LAN`, `Cloud IMDS`, `Scanner`, `Tor exit`, `Malicious`, `Botnet`,
-`Cloud VPS`, `VPN`, `Proxy`, `CDN`).
+`Cloud VPS`, `VPN`, `Proxy`, `CDN`). Also exposed via MCP `defence_enforcement_events` (which
+accepts `search` + optional RFC3339 `from`/`to` in addition to `range`).
 
 ### Query parameters
 | Param | Purpose |
@@ -100,23 +106,31 @@ deduplicated with PocketBase `defence_signals`, and enriched with GeoIP/ASN/Tor/
 | `range` | `1h` \| `6h` \| `24h` \| `7d` \| `30d` |
 | `asset` | Filter by host asset ID |
 | `policy` | Filter by policy ID (shows "What would be affected" in observe mode) |
-| `action` | e.g., `blocked`, `simulated`, `observed` |
+| `action` | `blocked` \| `simulated` \| `all` |
 | `direction` | `inbound` \| `outbound` \| `host` |
 | `category` | Event category (e.g., `egress_denied`, `http_denied`, `rate_limited`, `inbound_denied`, `egress_observed`, `rate_limit_observed`) |
 | `module` | Module / shield / sandbox ID |
-| `src` / `dst` | Source or destination IP/CIDR |
-| `q` | Free-text forensic search (paths, comms, IPs, ports) |
-| `page` / `page_size` | Pagination |
+| `src` / `dst` | Source or destination IP/hostname/domain filter |
+| `ips` | Multi-IP batch filter matching `src`, `dst`, or `forwarded_for` (comma-separated in REST, array in MCP) |
+| `cidr` | CIDR prefix matching `src`, `dst`, or `forwarded_for` |
+| `mode` | `substring` (default) \| `regex` (RE2) \| `query` (structured boolean `AND`/`OR`/`NOT`, `-(...)`, field filters: `src:`, `dst:`, `ip:`, `dport:`, `sport:`, `comm:`, `parent_comm:`, `cmdline:`, `exe:`, `path:`, `http_host:`, `user_agent:`, `forwarded_for:`, `pid:`, `ppid:`, `uid:`, `unit:`, `pod:`, `workload:`, `service:`, `module:`, `category:`, `action:`, `direction:`) |
+| `q` (`search` in MCP) | Search query string interpreted per `mode` |
+| `page` / `page_size` | Pagination (`page_size` max 200) |
 
 ### Export endpoint (`GET /defence/enforcement/events/export`)
-Accepts all filter params above plus `format=csv|json|ioc`:
+Accepts all filter params above (including `ips`, `cidr`, `mode`, `q`) plus `format=csv|json|ioc`:
 - `csv` / `json`: full forensic rows
 - `ioc`: deduplicated threat-intel indicator bundle
 
 ```bash
-# Inspect recent blocked outbound events on one host
-curl -fsS "$CYBER_URL/api/ptaas/defence/enforcement/events?range=1h&asset=$ASSET_ID&direction=outbound&page=1&page_size=50" \
-  -H "Authorization: $CYBER_TOKEN" | jq '.items[] | {ts, action, category, module, src, dst, detail}'
+# Structured boolean query across blocked outbound events on one host
+curl -fsSG "$CYBER_URL/api/ptaas/defence/enforcement/events" \
+  -H "Authorization: $CYBER_TOKEN" \
+  --data-urlencode "range=24h" \
+  --data-urlencode "asset=$ASSET_ID" \
+  --data-urlencode "mode=query" \
+  --data-urlencode "q=action:blocked (comm:curl OR cmdline:base64) -dst:10.0.0.0/8" \
+  | jq '.items[] | {ts, action, category, module, src, dst, comm, detail}'
 
 # Export deduplicated IOCs from the last 24h
 curl -fsS "$CYBER_URL/api/ptaas/defence/enforcement/events/export?range=24h&format=ioc" \
