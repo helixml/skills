@@ -47,6 +47,7 @@ Or copy the directories you want out of `skills/` into your agent's skills direc
 | [helix-defence-policies](skills/helix-defence-policies/SKILL.md) | Helix Cyber Defence / Force Field / Shirudo policies: network firewalls (Security Groups), workload sandboxes, eBPF shields (HTTP, sysctl, LSM, custom BPF), file/IP watches, canary-first rollout, rollback, safe delete, REST API and MCP tools. |
 | [helix-cyberd-deploy](skills/helix-cyberd-deploy/SKILL.md) | Install, enroll, and upgrade `cyberd` on Linux (`systemd`) and Kubernetes (`DaemonSet`), onboard Full Shirudo TPM 2.0 VMs, manage ML-DSA-87 + Ed25519 signing authorities, `.hxsb` bundles, OCI uPatch trees, and 90s dead-man rollback. |
 | [helix-defence-observability](skills/helix-defence-observability/SKILL.md) | Query enforcement metrics, blocked/simulated event logs, IOC exports, live service topology, and host resources; inspect `cyberd`, `bpftool` (13 programs / 19 maps), and `nftables` (`table inet helix_cyberd`); troubleshoot rollbacks and degraded hooks. |
+| [helix-forensics](skills/helix-forensics/SKILL.md) | Investigate security incidents in Helix Cyber: unified search across indexed evidence files (`.log`/`.json`/`.gz`/`.zst`) and live Defence telemetry, entity blast-radius pivot, raw log line reader and streaming grep, and incident/timeline/IOC management via REST and MCP. |
 
 ## Quick start
 

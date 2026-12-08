@@ -23,9 +23,9 @@ on whether you are validating policy impact (start at Layer 1) or debugging a br
 | You want to check | Command or endpoint |
 |---|---|
 | Did my policy block or simulate traffic? | `GET $CYBER_URL/api/ptaas/defence/enforcement/metrics?policy=<id>&range=1h` |
-| Exact blocked/simulated connections & HTTP paths | `GET $CYBER_URL/api/ptaas/defence/enforcement/events?policy=<id>&range=1h` |
+| Exact blocked/simulated connections, HTTP paths, or structured query (`mode=query\|regex`) | `GET $CYBER_URL/api/ptaas/defence/enforcement/events?policy=<id>&range=1h&mode=query&q=...` (MCP `defence_enforcement_events`) |
 | Download CSV / JSON / deduplicated IOCs | `GET $CYBER_URL/api/ptaas/defence/enforcement/events/export?range=24h&format=ioc` |
-| Who connected to a host (every inbound source IP, incl. one-off scanners) | `GET $CYBER_URL/api/ptaas/defence/flows?asset=<id>&direction=ingress&group=src&public=1` (MCP `defence_flows`) |
+| Who connected to a host, or multi-IP / CIDR / port sweep | `GET $CYBER_URL/api/ptaas/defence/flows?asset=<id>&direction=ingress&group=src&public=1` (MCP `defence_flows`) |
 | Live cross-node service & connection graph | `GET $CYBER_URL/api/ptaas/defence/topology?window=1h` |
 | Host CPU / RAM / Disk / GPU / busiest processes | `GET $CYBER_URL/api/ptaas/defence/assets/{id}/metrics?range=24h` |
 | Is `cyberd` healthy and which hooks are active? | `sudo cyberd status` (or `kubectl -n helix-cyber exec <pod> -- cyberd status`) |
@@ -41,6 +41,7 @@ on whether you are validating policy impact (start at Layer 1) or debugging a br
 | Query enforcement metrics, event logs, IOC exports, signals, topology, or host resources via API | [reference/metrics-events-topology.md](reference/metrics-events-topology.md) |
 | Inspect `cyberd`, `bpftool` (all 13 programs & 21 maps), `nftables`, NFLOG, and kernel capabilities | [reference/host-ebpf-diagnostics.md](reference/host-ebpf-diagnostics.md) |
 | Match a symptom (rollback, quarantine, missing `nft`, `lsm=bpf`, 5.15 pid=0, 409 errors) to a fix | [reference/troubleshooting.md](reference/troubleshooting.md) |
+| Search across forensic evidence vault + live telemetry, pivot on indicators, or manage incidents | [helix-forensics](../helix-forensics/SKILL.md) |
 | Change, promote, roll back, or delete policies | [helix-defence-policies](../helix-defence-policies/SKILL.md) |
 | Install, configure, or upgrade `cyberd` / K8s DaemonSet | [helix-cyberd-deploy](../helix-cyberd-deploy/SKILL.md) |
 
