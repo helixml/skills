@@ -20,7 +20,7 @@ modules on `cyberd` (`partial_ebpf`) and Full Shirudo nodes.
   "shield_id": "block_admin_api",
   "package": "sglang",
   "fixes": ["CVE-2026-82303"],
-  "mode": "observe",
+  "mode": "enforce",
   "target": "auto",
   "min_kernel": "5.15",
   "hook": "cgroup_skb/ingress",
@@ -61,7 +61,7 @@ modules on `cyberd` (`partial_ebpf`) and Full Shirudo nodes.
 
 ### Hard validation constraints
 - **`shield_id`** (required): unique identifier (`^[a-z0-9][a-z0-9_-]{0,47}$`). When multiple policies on a host share a `shield_id`, they merge (`enforce` overrides `observe`, booleans ORed, lists unioned).
-- **`mode`** (required): `"observe"` or `"enforce"`. MCP creation tools default an omitted `mode` to `"observe"`.
+- **`mode`** (required): `"enforce"` or `"observe"`. MCP creation tools default an omitted `mode` to `"enforce"`.
 - **`fixes`** (optional): regex `^CVE-\d{4}-\d{4,}$`.
 - **`http_ports`**: `1..65535`, max **32** ports. **Port `22` is explicitly forbidden** (hardcoded SSH protection).
 - **`http_deny_paths`**: `1..64` printable ASCII entries formatted as `"/<path>"` or `"<METHOD> /<path>"`.
@@ -109,7 +109,7 @@ more named workloads on a host or Kubernetes cluster.
 ### Exact JSON schema
 ```json
 {
-  "mode": "observe",
+  "mode": "enforce",
   "networks": {
     "corp": ["10.0.0.0/8"],
     "deny_c2": ["198.51.100.0/24"]
@@ -120,7 +120,7 @@ more named workloads on a host or Kubernetes cluster.
   "sandboxes": [
     {
       "id": "api_worker",
-      "mode": "observe",
+      "mode": "enforce",
       "paths": ["/usr/bin/api-worker"],
       "exec": ["helper_sandbox_id"],
       "exec_restrict": true,
@@ -219,7 +219,7 @@ observe-only** — it never blocks traffic or file opens.
 ## Kernel version & capability matrix (and exact fallbacks)
 
 Always check a host's kernel via `cyberd selftest` or `POST /defence/policies/{id}/preview` before
-promoting `shield` or `sandbox` policies to `enforce`:
+rolling out `shield` or `sandbox` policies in `enforce` mode:
 
 | Feature / Hook | Kernel requirement | Missing capability behavior on `cyberd` |
 |---|---|---|
@@ -244,7 +244,7 @@ promoting `shield` or `sandbox` policies to `enforce`:
     "shield_id": "inference_http_shield",
     "package": "sglang",
     "fixes": ["CVE-2026-82303"],
-    "mode": "observe",
+    "mode": "enforce",
     "target": "auto",
     "hook": "cgroup_skb/ingress",
     "http_ports": [8000, 8888],
@@ -260,7 +260,7 @@ promoting `shield` or `sandbox` policies to `enforce`:
 ```
 
 ### 1b. Per-IP rate limit (login brute force + TLS connection floods)
-Draft in `observe` first, read the `rate_limit_observed` events, then promote:
+Defaults to `enforce` (use `"mode": "observe"` if you want to dry-run `rate_limit_observed` events first):
 ```json
 [
   {
@@ -269,7 +269,7 @@ Draft in `observe` first, read the `rate_limit_observed` events, then promote:
     "spec": {
       "shield_id": "login-rate-limit",
       "package": "web",
-      "mode": "observe",
+      "mode": "enforce",
       "http_ports": [8080],
       "rate_limit": {
         "count": "responses",
@@ -293,7 +293,7 @@ Draft in `observe` first, read the `rate_limit_observed` events, then promote:
     "spec": {
       "shield_id": "tls-connection-rate",
       "package": "web",
-      "mode": "observe",
+      "mode": "enforce",
       "http_ports": [443],
       "rate_limit": { "count": "connections", "requests_per_period": 200, "period": 10 }
     }
@@ -309,7 +309,7 @@ Draft in `observe` first, read the `rate_limit_observed` events, then promote:
   "selector": { "env": ["prod"] },
   "spec": {
     "shield_id": "block_sysctl_writes",
-    "mode": "observe",
+    "mode": "enforce",
     "hook": "cgroup/sysctl",
     "block_sysctl_writes": true
   }
@@ -324,7 +324,7 @@ Draft in `observe` first, read the `rate_limit_observed` events, then promote:
   "selector": {},
   "spec": {
     "shield_id": "worker_no_raw_sock",
-    "mode": "observe",
+    "mode": "enforce",
     "hook": "lsm/socket_create",
     "block_raw_sockets": true,
     "block_socket_families": [17],
@@ -341,7 +341,7 @@ Draft in `observe` first, read the `rate_limit_observed` events, then promote:
   "kind": "sandbox",
   "selector": {},
   "spec": {
-    "mode": "observe",
+    "mode": "enforce",
     "networks": { "internal": ["10.0.0.0/8"] },
     "sandboxes": [
       {

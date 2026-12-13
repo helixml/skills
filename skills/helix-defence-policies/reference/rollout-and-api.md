@@ -129,7 +129,7 @@ All paths below are prefixed with `$CYBER_URL/api/ptaas`.
 
 ### End-to-end curl walkthrough
 ```bash
-# 1. Create a firewall policy in observe mode
+# 1. Create a firewall policy in enforce mode (default)
 POLICY_ID=$(curl -fsS -X POST "$CYBER_URL/api/ptaas/defence/policies" \
   -H "Authorization: $CYBER_TOKEN" -H 'content-type: application/json' \
   -d '{
@@ -137,7 +137,7 @@ POLICY_ID=$(curl -fsS -X POST "$CYBER_URL/api/ptaas/defence/policies" \
     "kind": "firewall",
     "selector": {},
     "spec": {
-      "mode": "observe",
+      "mode": "enforce",
       "outbound": { "default": "accept", "deny_to": ["198.51.100.42/32"], "log": true }
     }
   }' | jq -r .policy.id)
@@ -155,10 +155,10 @@ curl -fsS -X POST "$CYBER_URL/api/ptaas/defence/policies/$POLICY_ID/rollout" \
 curl -fsS "$CYBER_URL/api/ptaas/defence/actions?asset=$CANARY_ASSET_ID" \
   -H "Authorization: $CYBER_TOKEN" | jq '.items[0] | {id, status, policy_revision}'
 
-# 5. Promote to enforce & propose rollout to applied hosts
+# 5. Optional: switch mode between observe and enforce & propose rollout to applied hosts
 curl -fsS -X POST "$CYBER_URL/api/ptaas/defence/policies/$POLICY_ID/mode" \
   -H "Authorization: $CYBER_TOKEN" -H 'content-type: application/json' \
-  -d '{"mode":"enforce","propose_rollout":true}' | jq .
+  -d '{"mode":"observe","propose_rollout":true}' | jq .
 
 # 6. Emergency rollback (if needed)
 curl -fsS -X POST "$CYBER_URL/api/ptaas/defence/actions/$ACTION_ID/rollback" \
@@ -181,7 +181,7 @@ Invoke via JSON-RPC 2.0 `tools/call` against `POST $CYBER_URL/mcp` with `Authori
 |---|---|---|
 | `defence_policy_catalog` | — | List supported kinds, providers, and modes |
 | `defence_policy_list` | — | List all org policies |
-| `defence_policy_create` | `name*`, `kind*`, `spec*`, `description`, `selector` | Defaults omitted `shield.mode` to `"observe"` and blocks unsafe BPF helpers |
+| `defence_policy_create` | `name*`, `kind*`, `spec*`, `description`, `selector` | Defaults omitted `shield.mode` to `"enforce"` and blocks unsafe BPF helpers |
 | `defence_policy_update` | `policy_id*`, `name`, `description`, `selector`, `spec` | Appends immutable revision without mutating hosts |
 | `defence_policy_propose` | `name*`, `kind*`, `spec*`, `asset_id`, `canary_asset`, `selector`, `target_summary` | Host-agent kinds only (`firewall\|sandbox\|shield\|watch`); creates policy and (if `asset_id` set) queues `policy_apply` action. Alias: `defence_shirudo_policy_propose` |
 | `defence_policy_preview` | `policy_id*` | Dry-run compile, matched assets, `partial_ebpf_notes` |
