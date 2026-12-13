@@ -39,7 +39,7 @@ read-only — see [reference/rollout-and-api.md](reference/rollout-and-api.md).
 |---|---|
 | Write network protection / Security Group (`firewall`) rules, SSH guards, default-drop DNS, or workload egress rules | [reference/network-firewall.md](reference/network-firewall.md) |
 | Write eBPF `shield`, `sandbox`, or `watch` policies, or check kernel version / `lsm=bpf` requirements | [reference/ebpf-shields.md](reference/ebpf-shields.md) |
-| Authenticate, run the create → preview → rollout → promote → rollback → delete loop via REST API or MCP | [reference/rollout-and-api.md](reference/rollout-and-api.md) |
+| Authenticate, run the create → preview → rollout → mode-switch → rollback → delete loop via REST API or MCP | [reference/rollout-and-api.md](reference/rollout-and-api.md) |
 | Configure the automated response engine (detection signals → TTL-bounded observe-only watch) | [reference/rollout-and-api.md](reference/rollout-and-api.md#response-engine-tools-automated-observe-only) |
 | Install or enroll `cyberd` / K8s DaemonSet / Full Shirudo nodes first | [helix-cyberd-deploy](../helix-cyberd-deploy/SKILL.md) |
 | Inspect simulated/blocked metrics, event logs, topology, or host `bpftool`/`nft` state | [helix-defence-observability](../helix-defence-observability/SKILL.md) |
@@ -49,11 +49,11 @@ read-only — see [reference/rollout-and-api.md](reference/rollout-and-api.md).
 **Editing or creating a policy NEVER mutates any host.** Changes only reach hosts through an
 approved `defence_actions` rollout.
 
-1. **Create in `observe` (simulate) mode** — `POST /api/ptaas/defence/policies` or MCP `defence_policy_create`.
+1. **Create in `enforce` mode by default** — `POST /api/ptaas/defence/policies` or MCP `defence_policy_create` with `"mode": "enforce"` (only use `"mode": "observe"` when the operator explicitly asks for log-only simulation or when dry-running an unfamiliar rule).
 2. **Dry-run preview** — `POST /api/ptaas/defence/policies/{id}/preview` or MCP `defence_policy_preview`. Check `matched_assets`, eligibility, and `partial_ebpf_notes` (features silently unsupported on stock Linux).
-3. **Roll out to a canary host first** — `POST /api/ptaas/defence/policies/{id}/rollout` with `asset_ids: ["<canary>"]` (or MCP `defence_policy_propose` + `defence_action_approve`). Wait for action `status == "verified"` (confirmed by signed heartbeat).
-4. **Check simulated impact** — query `GET /api/ptaas/defence/enforcement/metrics?policy=<id>&range=1h` and `GET /api/ptaas/defence/enforcement/events?policy=<id>&range=1h` to confirm zero false positives.
-5. **Promote to `enforce` and roll out** — `POST /api/ptaas/defence/policies/{id}/mode` with `{"mode":"enforce","propose_rollout":true}`, approve canary first, then fleet (`canary_asset` enforced automatically).
+3. **Roll out to a canary host first** — `POST /api/ptaas/defence/policies/{id}/rollout` with `asset_ids: ["<canary>"]` (or MCP `defence_policy_propose` + `defence_action_approve`). Wait for action `status == "verified"` (confirmed by signed heartbeat; `cyberd`'s 90s dead-man rollback protects host reachability automatically).
+4. **Verify enforcement metrics & events** — query `GET /api/ptaas/defence/enforcement/metrics?policy=<id>&range=1h` and `GET /api/ptaas/defence/enforcement/events?policy=<id>&range=1h` to confirm expected blocks and zero unintended disruption, then roll out to the rest of the fleet (`canary_asset` enforced automatically).
+5. **Switch mode if needed (`observe` ↔ `enforce`)** — `POST /api/ptaas/defence/policies/{id}/mode` with `{"mode":"enforce","propose_rollout":true}` (or `"observe"` to temporarily drop back to log-only), approve canary first, then fleet.
 
 ## Rules that bite
 

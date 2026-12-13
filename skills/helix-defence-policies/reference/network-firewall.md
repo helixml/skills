@@ -18,12 +18,12 @@ supported on **`partial_ebpf` (`cyberd`) hosts only** — it is rejected on `ful
 
 ```json
 {
-  "mode": "observe",
+  "mode": "enforce",
   "allow_no_ssh": false,
   "allow_restricted_ssh": false,
   "selector_labels": { "env": ["prod"] },
   "inbound": {
-    "mode": "observe",
+    "mode": "enforce",
     "default": "accept",
     "deny_from": ["203.0.113.0/24"],
     "allow": [
@@ -47,7 +47,7 @@ supported on **`partial_ebpf` (`cyberd`) hosts only** — it is rejected on `ful
     "log": true
   },
   "outbound": {
-    "mode": "observe",
+    "mode": "enforce",
     "default": "accept",
     "deny_to": ["198.51.100.1/32"],
     "watch_to": ["198.51.100.2/32"],
@@ -197,7 +197,7 @@ When `outbound.default == "drop"` (enforce mode):
 
 ## Copy-pasteable recipes
 
-### 1. Emergency IP ban (inbound + outbound, start in `observe` or go straight to `enforce`)
+### 1. Emergency IP ban (inbound + outbound, enforced immediately)
 ```json
 {
   "name": "Block suspected C2 IP",
@@ -218,7 +218,7 @@ When `outbound.default == "drop"` (enforce mode):
   "kind": "firewall",
   "selector": { "env": ["prod"] },
   "spec": {
-    "mode": "observe",
+    "mode": "enforce",
     "allow_restricted_ssh": true,
     "inbound": {
       "default": "drop",
@@ -239,7 +239,7 @@ When `outbound.default == "drop"` (enforce mode):
   "kind": "firewall",
   "selector": {},
   "spec": {
-    "mode": "observe",
+    "mode": "enforce",
     "outbound": {
       "default": "accept",
       "k8s_namespace": "payments",
@@ -261,7 +261,7 @@ When `outbound.default == "drop"` (enforce mode):
   "kind": "firewall",
   "selector": { "tier": ["isolated"] },
   "spec": {
-    "mode": "observe",
+    "mode": "enforce",
     "outbound": {
       "default": "drop",
       "allow": [
