@@ -35,23 +35,30 @@ Prometheus (`/api/ptaas/metrics`, job `cyber-ptaas`; per API slot, reset each de
 `ptaas_objstore_buffered_rows{store}`, `ptaas_objstore_dropped_rows_total{store}` (telemetry lost — paged),
 `ptaas_defence_flow_records_ingested_total`, `ptaas_defence_flow_batches_rejected_total{reason}`.
 
-## Inbound connection sources (`GET /defence/flows`)
+## Inbound & outbound connection flows (`GET /defence/flows`)
 
-Every established TCP connection `cyberd` (≥ 0.6.0) sees, IPv4 and IPv6, aggregated per 60s window
-per `(direction, src, dst, dst_port)`. Unlike topology's top-N ledger, nothing is ranked away.
+Every established TCP connection (`cyberd` ≥ 0.6.0) and bidirectional TCP/UDP byte & packet volume
+plus passive destination hostname (`cyberd` ≥ 0.9.0), IPv4 and IPv6, aggregated per 60s window
+per `(direction, proto, src, dst, dst_port)`. Unlike topology's top-N ledger, nothing is ranked away.
+Each row carries `tx_bytes`, `rx_bytes`, `bytes`, `tx_packets`, `rx_packets`, `dst_public`,
+`dst_domain`, and `dst_domain_verified` (`true` only when correlated DNS answer agrees with the IP
+and any observed TLS SNI; SNI-only domains are advisory and never satisfy egress alert allowlists).
 
 | Param | Default | Purpose |
 |---|---|---|
 | `asset` | all | One host |
 | `direction` | all | `ingress` \| `egress` |
 | `public` | off | `1` = only globally routable source IPs |
+| `dst_public` | off | `1` = only globally routable destination IPs |
 | `src_ip` / `dst_ip` / `ip` | — | Exact source, destination, or either-side IP |
 | `src_cidr` / `dst_cidr` / `cidr` | — | CIDR prefix on source, destination, or either side (e.g. `203.0.113.0/24`) |
+| `dst_domain` / `dst_domain_contains` | — | Exact or wildcard (`*.example.com`) / substring destination hostname match |
 | `ips` | — | Multi-IP IOC sweep (comma-separated in REST, JSON array in MCP `defence_flows`; max 100) |
 | `service` / `service_id` / `service_contains` | — | Exact service name/ID or case-insensitive substring match |
 | `dst_port` (or `port`) / `dst_ports` | — | Exact destination port or comma-separated / array port list (`1..65535`) |
 | `since` / `until` | last 24h | RFC3339 |
-| `group` | `none` | `none` \| `src` \| `dst` \| `port` \| `service` \| `pair` \| `bucket` |
+| `group` | `none` | `none` \| `src` \| `dst` \| `domain` \| `port` \| `service` \| `pair` \| `bucket` |
+| `sort` | `connections` | `connections` \| `bytes` \| `tx_bytes` \| `rx_bytes` \| `last_seen` |
 | `limit` | 200 | max 1000; `truncated` says when it cut |
 
 ```bash

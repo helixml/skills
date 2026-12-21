@@ -88,7 +88,7 @@ sudo bpftool map dump pinned /sys/fs/bpf/cyberd/maps/cyberd_flows | head -n 40
 
 ---
 
-## Complete reference: all 13 `cyberd_*` eBPF programs
+## Complete reference: all 15 `cyberd_*` eBPF programs
 
 | Set | Program name(s) | Kernel hook | Purpose |
 |---|---|---|---|
@@ -97,12 +97,12 @@ sudo bpftool map dump pinned /sys/fs/bpf/cyberd/maps/cyberd_flows | head -n 40
 | `lsm_sandbox` | `cyberd_lsm_sock`, `cyberd_lsm_exec`, `cyberd_lsm_open` | `lsm/socket_create`, `lsm/bprm_check_security`, `lsm/file_open` | Raw/family socket guard; symlink-proof `(cgroup_id, s_dev, i_ino)` exec & write blocking (requires `lsm=bpf`) |
 | `cve_shield` | `cyberd_sysctl` (+ `cyberd_lsm_sock`) | `cgroup/sysctl` (+ `lsm/socket_create`) | Zero-reboot sysctl write blocker (`LegacyCgroupSysctl` on Linux < 5.17 omits pid/uid/comm) |
 | `http_shield` | `cyberd_http_in` | `cgroup_skb/ingress` (Linux >= 5.8) | HTTP method/path LPM blocker on TCP ingress (hardcoded port 22 bypass) |
-| `flow_map` | `cyberd_flw_c4`, `cyberd_flw_s4`, `cyberd_flw_ops` | `cgroup/connect4`, `cgroup/sendmsg4`, `cgroup/sock_ops` | Always-on passive service/connection telemetry (skips `127.0.0.0/8`, survives rollbacks) |
+| `flow_map` | `cyberd_flw_c4`, `cyberd_flw_s4`, `cyberd_flw_ops`, `cyberd_flw_out`, `cyberd_flw_in` | `cgroup/connect4`, `cgroup/sendmsg4`, `cgroup/sock_ops`, `cgroup_skb/egress`, `cgroup_skb/ingress` | Always-on passive service/connection telemetry, bidirectional TCP/UDP byte accounting (`cyberd` ≥ 0.9.0), and passive TLS SNI + correlated DNS hostname sampling (skips loopback byte accounting, survives rollbacks) |
 | `obs_watch` | `cyberd_obs_exec`, `cyberd_obs_open` | `raw_tracepoint/sched_process_exec`, `kprobe/security_file_open` | Exec telemetry (no tracefs needed) + canary & `file_watch` inode opens |
 
 ---
 
-## Complete reference: all 19 `cyberd_*` BPF maps
+## Complete reference: all 23 `cyberd_*` BPF maps
 
 | Map name | Type (max entries) | Contents |
 |---|---|---|
@@ -125,8 +125,10 @@ sudo bpftool map dump pinned /sys/fs/bpf/cyberd/maps/cyberd_flows | head -n 40
 | `cyberd_http_lpm` | `LPMTrie` (4096) | `(dst_port_be, http_prefix[46])` LPM patterns |
 | `cyberd_http_counters` | `PerCPUArray` (3) | `http_shield` allow / deny / observe |
 | `cyberd_flows` | `LRUHash` (or `Hash`, 16384) | Passive 24B `FlowKey` → 24B `FlowMetrics` |
-| `cyberd_flowev` | `RingBuf` (1 MiB) | Connection stream: one 48B event per established TCP connection (IPv4/IPv6) from `cyberd_flw_ops` |
-| `cyberd_flowev_cnt` | `PerCPUArray` (1) | Connection-stream ringbuf reserve failures (reported as `kernel_drops`) |
+| `cyberd_flw_byt` | `LRUHash` (16384) | Per-flow bidirectional byte & packet counters (`40B FlowBytesKey` → `40B FlowBytesMetrics`: `tx_bytes`, `rx_bytes`, `tx_packets`, `rx_packets`) |
+| `cyberd_flw_conn` | `LRUHash` (32768) | Active TCP 4-tuple direction/canonical-port lookup populated by `cyberd_flw_ops` for `cyberd_flw_out`/`cyberd_flw_in` |
+| `cyberd_flowev` | `RingBuf` (1 MiB) | Connection stream (48B TCP established events) + 568B passive hostname samples (TLS ClientHello SNI, UDP/53 DNS queries & responses) |
+| `cyberd_flowev_cnt` | `PerCPUArray` (2) | Ringbuf reserve failures: slot 0 = connection-stream drops (`kernel_drops`), slot 1 = hostname sample drops (isolated from flow completeness) |
 
 ---
 

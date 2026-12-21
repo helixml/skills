@@ -211,6 +211,22 @@ and metadata sources are never watched; `imds_access` correlations carry no exte
 match. Anything that touches traffic (shape, clamp, deny, divert) is out of scope for this engine by
 design — counter-offence is not a feature.
 
+### Egress / Data-Transfer Volume Alert Policies
+| Tool | Required args (`*`) & key optional args | Behavior |
+|---|---|---|
+| `defence_egress_alert_rules_list` | — | List org egress/ingress byte-volume alert policies |
+| `defence_egress_alert_rule_create` | `name*`, `threshold_bytes*`, `direction` (`egress\|ingress\|both`), `metric` (`tx_bytes\|rx_bytes\|total_bytes`), `group_by` (`asset\|asset_dst\|asset_domain\|asset_country\|asset_service\|org`), `window_minutes` (5–10080), `cooldown_minutes` (5–10080), `severity`, `asset`, `enabled`, `conditions` (`public_only`, `proto`, `dst_ports`, `exclude_dst_ports`, `dst_cidrs`, `exclude_dst_cidrs`, `dst_domains`, `exclude_dst_domains`, `dst_countries`, `exclude_dst_countries`, `service_contains`) | Create a rolling byte-volume alert policy (evaluated every 2 minutes against `defflows`; notifies portal + configured Slack/Discord/email alert channels) |
+| `defence_egress_alert_rule_update` | `rule_id*`, (any subset of create fields) | True partial patch — omitted fields keep their existing values |
+| `defence_egress_alert_rule_delete` | `rule_id*` | Delete policy; fired alerts in `defence_egress_alerts` are preserved (non-cascading ledger) |
+| `defence_egress_alerts_list` | `status` (`open\|acked\|resolved`), `asset_id`, `rule_id`, `limit` | List fired egress volume alerts with byte totals and top destination evidence |
+| `defence_egress_alert_triage` | `alert_id*`, `status*` (`open\|acked\|resolved`), `note` | Acknowledge or resolve a fired egress alert |
+
+**Egress alert guardrails.** `exclude_dst_domains` allowlists only skip traffic whose destination domain
+is **DNS-verified** (`dst_domain_verified=true` from correlated egress DNS query + response, agreeing
+with any TLS SNI), preventing malware from bypassing allowlists with a forged SNI. Effective alert
+suppression is `max(cooldown_minutes, window_minutes)` so a single transfer does not re-alert every
+tick inside a long window.
+
 ### Asset, onboarding, rules & exceptions tools
 | Tool | Required args (`*`) & key optional args | Behavior |
 |---|---|---|
